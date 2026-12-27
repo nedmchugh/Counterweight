@@ -47,6 +47,14 @@ describe('shot clock', () => {
     expect(rate(4000 + FEEL.easeToFullSpeed * 1000 + 5)).toBeCloseTo(1);
   });
 
+  it('stands still for a hit-stop and then carries on, never going back', () => {
+    const time = new PausableTime();
+    time.freeze(100, 50);
+    expect([90, 120, 150, 170].map((t) => time.read(t))).toEqual([90, 100, 100, 120]);
+    time.freeze(300, 40);
+    expect([360, 390, 400].map((t) => time.read(t))).toEqual([300, 300, 310]);
+  });
+
   it('leaves out paused time', () => {
     const time = new PausableTime();
     time.pause(100);

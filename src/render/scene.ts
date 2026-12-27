@@ -1,84 +1,92 @@
-import { Application, Graphics, Text } from 'pixi.js';
+import {
+  Application,
+  Container,
+  Graphics,
+  Sprite,
+  Text,
+  type Texture,
+  TilingSprite,
+} from 'pixi.js';
 import type { Frame, Game } from '../game/game';
+import type { Level } from '../levels/schema';
 import { stoneRadius } from '../sim/machines';
-import type { Material } from '../sim/masonry';
 import { poseOf, stoneVelocity } from '../sim/trebuchet';
 import type { Vec } from '../sim/vec';
 import { groundHeight } from '../sim/world';
+import { Backdrop } from './backdrop';
 import { type View, follow, idealView } from './camera';
+import { CastleArt } from './castle';
+import { Air2D, Effects } from './effects';
+import { Ground, UNIT } from './ground';
+import { MachineArt } from './machine';
+import { boulder, css, paint, paperGrain } from './paint';
 import { LooseRope } from './rope';
+import { LOOKS, type Look } from './themes';
 
-// Plain colors for milestone 2. The painted look comes in milestone 6.
-const C = {
-  sky: [0xf6dfb8, 0xf2d3a6, 0xe9c79c, 0xd9c2a0],
-  sun: 0xfff3d6,
-  farHill: 0xb9c0a0,
-  midHill: 0x93a67c,
-  nearHill: 0x748f5f,
-  grass: 0x55743f,
-  soil: 0x3f4f2e,
-  timber: 0x6d4a2c,
-  timberDark: 0x4b321d,
-  iron: 0x3a3c42,
-  rope: 0x5b4128,
-  stone: 0x5d5a57,
-  mortar: 0x6f675b,
-  wallDark: 0x82796c,
-  ink: 0x2b2118,
-  glow: 0xffb21f,
-  ghost: 0xffffff,
-  dust: 0xcbb891,
-} as const;
+const INK = 0x2b2118;
+const GLOW = 0xffb21f;
+const PAPER = 0xf7ecd2;
 
-/** The turf is drawn this far below the line the stone's centre rides on, m. */
-const TURF = 0.16;
-
-const FACE: Readonly<Record<Material, number>> = {
-  timber: 0x8a6239,
-  rubble: 0x978c7c,
-  dressed: 0xb0a797,
-  iron: 0x54402c,
-};
-
-/** Maps a point on a turned block to screen coordinates. */
-function turned(
-  b: { x: number; y: number; angle: number },
-  X: (x: number) => number,
-  Y: (y: number) => number,
-): (x: number, y: number) => [number, number] {
-  const c = Math.cos(b.angle);
-  const s = Math.sin(b.angle);
-  return (x, y) => [X(b.x + c * x - s * y), Y(b.y + s * x + c * y)];
+function vignette(): Texture {
+  return paint(256, 256, (pen) => {
+    const g = pen.createRadialGradient(128, 118, 70, 128, 128, 186);
+    g.addColorStop(0, css(0x1a0f18, 0));
+    g.addColorStop(1, css(0x1a0f18, 0.5));
+    pen.fillStyle = g;
+    pen.fillRect(0, 0, 256, 256);
+  });
 }
 
-interface Puff {
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  age: number;
-  life: number;
-  size: number;
+/** Everything painted for one level. */
+interface Set {
+  readonly level: Level;
+  readonly look: Look;
+  readonly backdrop: Backdrop;
+  readonly ground: Ground;
+  readonly castle: CastleArt;
+  readonly air: Air2D;
 }
 
 export class Scene {
   private readonly app = new Application();
-  private readonly back = new Graphics();
-  private readonly world = new Graphics();
-  private readonly inset = new Graphics();
+  private readonly far = new Container();
+  private readonly world = new Container();
+  private readonly near = new Container();
+  private readonly marks = new Graphics();
+  private readonly glow = new Graphics();
+  private readonly inset = new Container();
+  private readonly map = new Graphics();
+  private readonly mapStone = new Graphics();
   private readonly ghostLabel = new Text({
     text: '',
-    style: { fontFamily: 'Georgia, serif', fontSize: 15, fill: 0x2b2118, fontWeight: 'bold' },
+    style: {
+      fontFamily: 'Alegreya, Georgia, serif',
+      fontSize: 18,
+      fill: 0xffffff,
+      fontWeight: 'bold',
+      stroke: { color: INK, width: 4 },
+    },
   });
+  private grain!: TilingSprite;
+  private shade!: Sprite;
+  private stone!: Sprite;
+  private effects!: Effects;
   private host!: HTMLElement;
+  private set: Set | null = null;
+  private machine: MachineArt | null = null;
   private view: View | null = null;
-  private last = 0;
+  private last: number | null = null;
+  private time = 0;
+  private entered = 0;
   private rope: LooseRope | null = null;
-  private puffs: Puff[] = [];
   private shake = 0;
   private previous: Frame['state'] = 'title';
   private chunkCount = 0;
+  private trailing = 0;
+  private wet = false;
   private stretch: { key: string; points: Vec[] } = { key: '', points: [] };
+  private mapKey = '';
+  private painted = '';
 
   constructor(
     private readonly game: Game,
@@ -95,15 +103,84 @@ export class Scene {
       width: host.clientWidth,
       height: host.clientHeight,
       autoStart: false,
-      background: C.sky[0],
+      background: 0x2b2118,
     });
-    this.app.stage.addChild(this.back, this.world, this.ghostLabel, this.inset);
+    this.effects = new Effects();
+    this.stone = new Sprite(boulder(4));
+    this.stone.anchor.set(0.5);
+    this.grain = new TilingSprite({ texture: paperGrain(), width: 10, height: 10 });
+    this.grain.blendMode = 'multiply';
+    this.grain.alpha = 0.5;
+    this.shade = new Sprite(vignette());
+    this.inset.addChild(this.map, this.mapStone);
+    this.app.stage.addChild(
+      this.far,
+      this.world,
+      this.near,
+      this.marks,
+      this.ghostLabel,
+      this.shade,
+      this.grain,
+      this.inset,
+    );
     this.app.canvas.setAttribute('aria-hidden', 'true');
     host.appendChild(this.app.canvas);
   }
 
   get canvas(): HTMLCanvasElement {
     return this.app.canvas;
+  }
+
+  /** Start every moving decoration afresh, so that tests always see the same picture. */
+  seed(value: number): void {
+    this.effects.seed(value);
+    this.time = 0;
+    this.last = null;
+  }
+
+  /** Paint a level's scenery the first time it is shown. */
+  private stage(): Set {
+    const { level, terrain } = this.game;
+    if (this.set?.level === level) return this.set;
+    if (this.set) {
+      for (const part of ['backdrop', 'ground', 'castle', 'air'] as const) this.set[part].destroy();
+    }
+    this.effects.clear();
+    const look = LOOKS[level.theme];
+    const seed = level.id * 101;
+    const set: Set = {
+      level,
+      look,
+      backdrop: new Backdrop(look, level.wind, seed),
+      ground: new Ground(level, terrain, look, seed + 1),
+      castle: new CastleArt(level, look),
+      air: new Air2D(look.weather, level.wind, seed + 2),
+    };
+    this.set = set;
+    this.far.addChild(set.backdrop.root);
+    this.near.addChild(set.air.root);
+    this.arrange();
+    this.view = null;
+    this.mapKey = '';
+    return set;
+  }
+
+  private build(frame: Frame): MachineArt {
+    if (this.machine?.spec !== frame.machine) {
+      this.machine?.destroy();
+      this.machine = new MachineArt(frame.machine);
+      this.arrange();
+    }
+    return this.machine!;
+  }
+
+  private arrange(): void {
+    this.world.removeChildren();
+    const { set } = this;
+    if (!set) return;
+    this.world.addChild(set.ground.behind, set.ground.root, set.castle.root, this.glow);
+    if (this.machine) this.world.addChild(this.machine.root);
+    this.world.addChild(this.stone, this.effects.root);
   }
 
   draw(frame: Frame, stamp: number, present = true): void {
@@ -114,383 +191,320 @@ export class Scene {
       this.app.renderer.resize(clientWidth, clientHeight);
     }
     const { width: w, height: h } = this.app.screen;
-    const dt = Math.min(Math.max((stamp - this.last) / 1000, 0), 0.1);
+    const dt = this.last === null ? 0 : Math.min(Math.max((stamp - this.last) / 1000, 0), 0.1);
     this.last = stamp;
-    const impact = this.game.impact;
-    this.react(frame);
+    const calm = this.calm();
+    const live = this.game.paused ? 0 : dt;
+    this.time += live;
+    const { time } = this;
 
-    const target = idealView(frame, impact?.position ?? null, this.game.level, w, h);
+    const set = this.stage();
+    const machine = this.build(frame);
+    this.react(frame, set);
+
+    const target = idealView(
+      {
+        frame,
+        level: this.game.level,
+        terrain: this.game.terrain,
+        impact: this.game.impact?.position ?? null,
+        since: time - this.entered,
+        calm,
+      },
+      w,
+      h,
+    );
     this.view ??= { ...target };
-    follow(this.view, target, dt, frame.state === 'inFlight' ? 5 : 3.2);
-    this.shake *= Math.exp(-dt * 7);
-    const wobble = this.calm() ? 0 : this.shake * Math.sin(stamp / 17);
-    const v = { ...this.view, y: this.view.y + wobble / this.view.scale };
-    const X = (x: number): number => w / 2 + (x - v.x) * v.scale;
-    const Y = (y: number): number => h / 2 - (y - v.y) * v.scale;
+    const rate = frame.state === 'inFlight' ? 9 : frame.state === 'levelIntro' ? 1.7 : 3.2;
+    follow(this.view, target, live, calm ? 30 : rate);
+    this.shake *= Math.exp(-live * 7);
+    const wobble = calm ? 0 : this.shake;
+    const v: View = {
+      ...this.view,
+      x: this.view.x + (wobble * 0.5 * Math.sin(time * 71)) / this.view.scale,
+      y: this.view.y + (wobble * Math.sin(time * 59)) / this.view.scale,
+    };
 
-    this.agePuffs(dt);
-    this.rope?.update(poseOf(frame.machine, frame.swing).tip, dt);
+    const pose = machine.update(frame, live, calm);
+    this.effects.age(live, this.game.level.wind);
+    const loose = this.rope?.update(machine.tip, live) ?? null;
     // A stepped clock passes through many frames that nobody will see.
     if (!present) return;
 
-    this.drawBackdrop(v, w, h, Y);
-    const g = this.world.clear();
-    this.drawGround(g, X, Y, w, h);
-    this.drawCastle(g, frame, X, Y, v.scale);
-    this.drawGhost(g, frame, X, Y);
-    this.drawGlow(g, frame, X, Y, v.scale);
-    this.drawMachine(g, frame, X, Y, v.scale);
-    this.drawPuffs(g, X, Y, v.scale);
-    this.drawInset(frame, w);
+    const X = (x: number): number => w / 2 + (x - v.x) * v.scale;
+    const Y = (y: number): number => h / 2 - (y - v.y) * v.scale;
+    this.world.position.set(X(0), Y(0));
+    this.world.scale.set(v.scale / UNIT);
+    const drift = calm ? 0 : time;
+    set.backdrop.update(v, Y(groundHeight(this.game.terrain, v.x)), w, h, drift);
+    set.ground.update(v, w, drift);
+    set.castle.update(frame, time, calm);
+    set.air.root.visible = !calm;
+    if (!calm) set.air.update(v, w, h, time);
+
+    this.drawStone(frame, pose.stone, loose, machine, v.scale);
+    this.drawGlow(frame);
+    this.drawMarks(frame, X, Y);
+    this.drawInset(frame, set, w);
+    const size = `${w}x${h}`;
+    if (this.painted !== size) {
+      this.painted = size;
+      for (const sheet of [this.grain, this.shade]) {
+        sheet.width = w;
+        sheet.height = h;
+      }
+    }
     this.app.render();
   }
 
-  private react(frame: Frame): void {
-    // Each block that bursts leaves a cloud where it was.
-    for (const c of frame.chunks.slice(this.chunkCount)) this.puff(c.x, c.y, 0.4, 0.5, 0.45);
+  private react(frame: Frame, { look }: Set): void {
+    const { effects, game } = this;
+    // Each block that bursts leaves a cloud and chips where it was.
+    for (const c of frame.chunks.slice(this.chunkCount)) {
+      effects.dust(c.x, c.y, Math.sin(c.x * 9) * 1.2, 0.7, 1.3, look.dust);
+    }
     this.chunkCount = frame.chunks.length;
+    if (frame.collapsing && ++this.trailing % 3 === 0) {
+      // Falling masonry trails dust.
+      const c = frame.chunks[this.trailing % Math.max(1, frame.chunks.length)];
+      if (c && c.fade > 0.6) effects.dust(c.x, c.y, 0, 0.3, 0.6, look.dust);
+    }
+    if (frame.state === 'inFlight' && frame.freeStone && ++this.trailing % 4 === 0) {
+      effects.dust(frame.freeStone.x, frame.freeStone.y, 0, 0, 0.22, look.dust);
+    }
+    const { water } = game.level;
+    const p = frame.freeStone;
+    if (p && water && p.x > water.from && p.x < water.to && !this.wet) {
+      const top = groundHeight(game.terrain, p.x);
+      if (p.y < top + 0.4 && frame.state === 'impact') {
+        this.wet = true;
+        effects.splash(p.x, top, 26, look);
+      }
+    }
     if (frame.state === this.previous) return;
-    if (frame.state === 'ready') this.rope = null;
+    this.entered = this.time;
+    if (frame.state === 'ready') {
+      this.rope = null;
+      this.wet = false;
+      this.trailing = 0;
+    }
     if (frame.state === 'inFlight') {
-      const pose = poseOf(frame.machine, frame.swing);
-      this.rope = new LooseRope(pose.tip, pose.stone, stoneVelocity(frame.machine, frame.swing));
+      const { tip } = this.machine!;
+      const from = poseOf(frame.machine, frame.swing).stone;
+      this.rope = new LooseRope(tip, from, stoneVelocity(frame.machine, frame.swing));
       this.shake = 3;
     }
-    const impact = this.game.impact;
-    if (frame.state === 'impact' && impact) {
-      const speed = Math.hypot(impact.velocity.x, impact.velocity.y);
+    const { impact } = game;
+    if (frame.state === 'impact' && impact && !this.wet) {
+      const { position: at, normal, velocity } = impact;
+      const speed = Math.hypot(velocity.x, velocity.y);
       const energy = 0.5 * frame.stoneMass * speed * speed;
-      this.shake = Math.min(14, Math.sqrt(energy) / 11);
-      const count = Math.min(40, 6 + Math.round(speed));
-      for (let i = 0; i < count; i++) {
-        const spread = (i / count) * Math.PI;
-        const push = 1 + Math.random() * speed * 0.16;
-        this.puff(
-          impact.position.x,
-          impact.position.y,
-          impact.normal.x * push + Math.cos(spread) * push * 0.7,
-          Math.sin(spread) * push * 0.8 + 0.6,
-          0.25,
-        );
-      }
+      const force = Math.min(1, Math.sqrt(energy) / 450);
+      const wall = impact.surface === 'castle';
+      this.shake = 2 + 12 * force;
+      effects.burst(at.x, at.y, normal, speed, 16 + Math.round(30 * force), look, wall);
+      if (wall && !this.calm()) effects.flash(at.x, at.y, 3 + 5 * force);
     }
     this.previous = frame.state;
   }
 
-  private puff(x: number, y: number, vx: number, vy: number, size: number): void {
-    const life = 0.7 + Math.random() * 0.9;
-    this.puffs.push({ x, y, vx, vy, age: 0, life, size: size + Math.random() * 0.55 });
-  }
-
-  private drawBackdrop(v: View, w: number, h: number, Y: (y: number) => number): void {
-    const g = this.back.clear();
-    C.sky.forEach((color, i) => g.rect(0, (h * i) / 4, w, h / 4 + 1).fill(color));
-    g.circle(w * 0.78 - v.x * 0.6, h * 0.2, 42).fill({ color: C.sun, alpha: 0.9 });
-    const hills = [
-      { color: C.farHill, depth: 0.12, base: 9, swell: 3.5, wave: 0.045 },
-      { color: C.midHill, depth: 0.3, base: 5, swell: 2, wave: 0.08 },
-      { color: C.nearHill, depth: 0.55, base: 2, swell: 1, wave: 0.13 },
-    ];
-    for (const { color, depth, base, swell, wave } of hills) {
-      const scale = 8 + (v.scale - 8) * depth;
-      const horizon = Y(-TURF);
-      g.moveTo(0, h);
-      for (let x = 0; x <= w + 16; x += 16) {
-        const at = (x - w / 2) / scale + v.x * depth;
-        const lift = base + swell * (Math.sin(at * wave) + 0.5 * Math.sin(at * wave * 2.3 + 1));
-        g.lineTo(x, horizon - lift * scale);
-      }
-      g.lineTo(w + 16, h).fill(color);
-    }
-  }
-
-  private drawGround(
-    g: Graphics,
-    X: (x: number) => number,
-    Y: (y: number) => number,
-    w: number,
-    h: number,
-  ): void {
-    const { terrain } = this.game.level;
-    const line: number[] = [-10, Y(groundHeight(terrain, -1e4) - TURF)];
-    for (const p of terrain) line.push(X(p.x), Y(p.y - TURF));
-    line.push(w + 10, Y(groundHeight(terrain, 1e4) - TURF));
-    g.poly([...line, w + 10, h + 50, -10, h + 50]).fill(C.grass);
-    g.poly(line, false).stroke({ width: 3, color: C.soil, alpha: 0.6 });
-    // Distance posts every ten meters, so the ground gives a sense of speed.
-    for (let x = -50; x <= 300; x += 10) {
-      if (X(x) < -20 || X(x) > w + 20) continue;
-      const y = groundHeight(terrain, x) - TURF;
-      const tall = x % 50 === 0 ? 0.9 : 0.45;
-      g.moveTo(X(x), Y(y - 0.5))
-        .lineTo(X(x), Y(y - 0.5 - tall))
-        .stroke({
-          width: 2,
-          color: C.soil,
-          alpha: 0.7,
-        });
-    }
-  }
-
-  private drawCastle(
-    g: Graphics,
+  private drawStone(
     frame: Frame,
-    X: (x: number) => number,
-    Y: (y: number) => number,
-    s: number,
+    held: Vec,
+    loose: readonly Vec[] | null,
+    machine: MachineArt,
+    scale: number,
   ): void {
-    // Blocks rest on the simulated ground line, so a footing hides the gap down to the turf.
-    const { castle } = this.game.level;
-    g.rect(X(castle.x - 0.4), Y(castle.y), (castle.w + 0.8) * s, TURF * s + 1).fill(C.mortar);
-
-    for (const b of frame.blocks) {
-      const at = turned(b, X, Y);
-      const w = b.w / 2;
-      const h = b.h / 2;
-      g.poly([...at(-w, -h), ...at(w, -h), ...at(w, h), ...at(-w, h)])
-        .fill(FACE[b.material])
-        .stroke({ width: Math.max(0.07 * s, 1), color: C.mortar, alignment: 1 });
-      if (b.material === 'iron') {
-        for (const y of [-0.5, 0.5]) {
-          g.poly([...at(-w, y * h), ...at(w, y * h)], false).stroke({
-            width: 0.14 * s,
-            color: C.iron,
-          });
-        }
-      }
-      // Cracks spread as the block weakens. Their shape comes from its size, so they never flicker.
-      const cracks = b.damage < 0.04 ? 0 : 1 + Math.floor(b.damage * 4);
-      for (let i = 0; i < cracks; i++) {
-        const a = i * 2.4 + b.w * 1.7;
-        const far = 0.55 + 0.4 * b.damage;
-        g.poly(
-          [
-            ...at(0.15 * w * Math.cos(a), 0.15 * h * Math.sin(a)),
-            ...at(far * 0.55 * w * Math.cos(a + 0.35), far * 0.55 * h * Math.sin(a + 0.35)),
-            ...at(far * w * Math.cos(a), far * h * Math.sin(a)),
-          ],
-          false,
-        ).stroke({ width: Math.max(0.05 * s, 1.2), color: C.ink, alpha: 0.75 });
-      }
+    const p = frame.freeStone ?? held;
+    const radius = stoneRadius(frame.stoneMass);
+    // Never let the stone shrink out of sight when the camera is far away.
+    const shown = Math.max(radius, 6 / scale);
+    this.stone.position.set(p.x * UNIT, -p.y * UNIT);
+    this.stone.width = shown * 2 * UNIT;
+    this.stone.height = shown * 2 * UNIT;
+    this.stone.rotation = frame.freeStone ? p.x * 0.35 : 0;
+    this.stone.visible = !this.wet || !frame.freeStone || frame.state === 'inFlight';
+    if (frame.freeStone) {
+      if (loose) machine.drawSling(loose, false, 0);
+      return;
     }
-    for (const c of frame.chunks) {
-      const at = turned(c, X, Y);
-      const w = c.w / 2;
-      const h = c.h / 2;
-      g.poly([...at(-w, -h), ...at(w, -h * 0.7), ...at(w * 0.8, h), ...at(-w * 0.7, h * 0.8)]).fill(
-        {
-          color: FACE[c.material],
-          alpha: Math.min(1, c.fade * 2.5),
-        },
-      );
-    }
+    // The cords bow out behind the stone, the more so the faster it moves.
+    const { tip } = machine;
+    const [a, b] = frame.swingTrail.slice(-2);
+    const speed = Math.min(frame.swingSpeed, 40);
+    const dx = a && b ? b.x - a.x : 0;
+    const dy = a && b ? b.y - a.y : 0;
+    const d = Math.hypot(dx, dy) || 1;
+    const bow = speed * 0.006 * frame.machine.L3;
+    const slack = 0.05 * frame.machine.L3 * Math.max(0, 1 - speed / 8);
+    const line = Array.from({ length: 9 }, (_, i) => {
+      const t = i / 8;
+      const arch = Math.sin(t * Math.PI) * 0.35;
+      return {
+        x: tip.x + (p.x - tip.x) * t - (dx / d) * bow * arch,
+        y: tip.y + (p.y - tip.y) * t - (dy / d) * bow * arch - slack * arch,
+      };
+    });
+    machine.drawSling(line, true, shown);
   }
 
-  private drawGhost(
-    g: Graphics,
-    frame: Frame,
-    X: (x: number) => number,
-    Y: (y: number) => number,
-  ): void {
-    const ghost = this.game.results.at(-1);
-    this.ghostLabel.visible = false;
-    if (!ghost) return;
-    const points = ghost.path.points;
-    const gap = 12;
-    for (let i = 0; i < points.length; i += gap) {
-      const p = points[i]!;
-      g.circle(X(p.x), Y(p.y), 2.2).fill({ color: C.ghost, alpha: 0.55 });
-    }
-    if (frame.state !== 'ready' && frame.state !== 'swinging') return;
-    const { position, angleDeg } = ghost.release;
-    const a = (angleDeg * Math.PI) / 180;
-    const x = X(position.x);
-    const y = Y(position.y);
-    g.circle(x, y, 6).stroke({ width: 2, color: C.ink, alpha: 0.8 });
-    g.moveTo(x, y)
-      .lineTo(x + Math.cos(a) * 52, y - Math.sin(a) * 52)
-      .stroke({ width: 2, color: C.ink, alpha: 0.8 });
-    this.ghostLabel.text = `last ${angleDeg.toFixed(0)}°`;
-    this.ghostLabel.position.set(x - this.ghostLabel.width - 12, y - 24);
-    this.ghostLabel.visible = true;
-  }
-
-  private drawGlow(
-    g: Graphics,
-    frame: Frame,
-    X: (x: number) => number,
-    Y: (y: number) => number,
-    s: number,
-  ): void {
-    if (!this.game.level.timingGlow) return;
-    if (frame.state !== 'ready' && frame.state !== 'swinging') return;
-    const key = `${frame.machine.id}/${frame.stoneMass}/${this.game.results.length}/${frame.blocks.length}`;
-    if (this.stretch.key !== key) this.stretch = { key, points: this.game.goodStretch() };
-    const line = this.stretch.points.flatMap((p) => [X(p.x), Y(p.y)]);
+  private drawGlow(frame: Frame): void {
+    const { game, glow } = this;
+    glow.visible = game.timingGlow && (frame.state === 'ready' || frame.state === 'swinging');
+    if (!glow.visible) return;
+    const key = `${game.level.id}/${frame.machine.id}/${frame.stoneMass}/${game.attempts}/${game.results.length}`;
+    if (this.stretch.key === key) return;
+    this.stretch = { key, points: game.goodStretch() };
+    glow.clear();
+    const line = this.stretch.points.flatMap((p) => [p.x * UNIT, -p.y * UNIT]);
     if (line.length === 0) return;
-    for (const [width, alpha] of [
-      [1.5, 0.14],
-      [0.95, 0.2],
-      [0.45, 0.45],
+    for (const [width, alpha, color] of [
+      [1.9, 0.12, GLOW],
+      [1.3, 0.18, GLOW],
+      [0.75, 0.4, GLOW],
+      [0.2, 0.8, 0xfff0b8],
     ] as const) {
-      g.poly(line, false).stroke({
-        width: width * s,
-        color: C.glow,
-        alpha,
-        cap: 'round',
-        join: 'round',
-      });
+      glow
+        .poly(line, false)
+        .stroke({ width: width * UNIT, color, alpha, cap: 'round', join: 'round' });
     }
   }
 
-  private drawMachine(
-    g: Graphics,
-    frame: Frame,
-    X: (x: number) => number,
-    Y: (y: number) => number,
-    s: number,
-  ): void {
-    const spec = frame.machine;
-    const pose = poseOf(spec, frame.swing);
-    const beam = (a: Vec, b: Vec, width: number, color: number): void => {
-      g.moveTo(X(a.x), Y(a.y))
-        .lineTo(X(b.x), Y(b.y))
-        .stroke({
-          width: Math.max(width * s, 1.5),
-          color,
-          cap: 'round',
-        });
-    };
-    const size = spec.L2 / 4;
-    const foot = spec.H * 0.62;
-    beam({ x: -foot * 1.5, y: 0 }, { x: foot * 1.3, y: 0 }, 0.26 * size, C.timberDark);
-    beam({ x: -foot, y: 0 }, pose.axle, 0.24 * size, C.timberDark);
-    beam({ x: foot, y: 0 }, pose.axle, 0.24 * size, C.timberDark);
-
-    // Counterweight box, hung from the short end and sized by its mass.
-    beam(pose.butt, pose.weight, 0.12 * size, C.iron);
-    const half = Math.cbrt(spec.M / 2400) / 2;
-    const lean = Math.atan2(pose.butt.x - pose.weight.x, pose.butt.y - pose.weight.y);
-    const corner = (cx: number, cy: number): number[] => [
-      X(pose.weight.x + cx * Math.cos(lean) + cy * Math.sin(lean)),
-      Y(pose.weight.y - cx * Math.sin(lean) + cy * Math.cos(lean)),
-    ];
-    g.poly([
-      ...corner(-half, -half),
-      ...corner(half, -half),
-      ...corner(half, half),
-      ...corner(-half, half),
-    ])
-      .fill(C.timber)
-      .stroke({ width: Math.max(0.09 * size * s, 1.5), color: C.iron });
-
-    // Trails go under the arm and stone.
-    const trail = frame.swingTrail;
+  /** Trails, and the dotted path of the last shot. Drawn in pixels, so they stay fine at any zoom. */
+  private drawMarks(frame: Frame, X: (x: number) => number, Y: (y: number) => number): void {
+    const g = this.marks.clear();
+    const { swingTrail: trail, arc } = frame;
     for (let i = 1; i < trail.length; i++) {
       const a = trail[i - 1]!;
       const b = trail[i]!;
       const f = i / trail.length;
       g.moveTo(X(a.x), Y(a.y))
         .lineTo(X(b.x), Y(b.y))
-        .stroke({ width: 1 + 6 * f, color: C.ghost, alpha: 0.7 * f * f, cap: 'round' });
+        .stroke({ width: 1 + 7 * f, color: 0xffffff, alpha: 0.6 * f * f, cap: 'round' });
     }
-    if (frame.arc.length > 1) {
-      const step = Math.max(1, Math.floor(frame.arc.length / 160));
-      const line = frame.arc
-        .filter((_, i) => i % step === 0 || i === frame.arc.length - 1)
+    if (arc.length > 1) {
+      const step = Math.max(1, Math.floor(arc.length / 160));
+      const line = arc
+        .filter((_, i) => i % step === 0 || i === arc.length - 1)
         .flatMap((p) => [X(p.x), Y(p.y)]);
-      g.poly(line, false).stroke({ width: 3, color: C.ghost, alpha: 0.6 });
+      g.poly(line, false).stroke({ width: 5, color: INK, alpha: 0.18, join: 'round' });
+      g.poly(line, false).stroke({ width: 2.5, color: 0xffffff, alpha: 0.75, join: 'round' });
     }
 
-    beam(pose.butt, pose.tip, 0.2 * size, C.timber);
-    g.circle(X(pose.axle.x), Y(pose.axle.y), 0.17 * size * s).fill(C.iron);
-
-    const thick = Math.max(2.5, 0.06 * size * s);
-    if (frame.freeStone && this.rope) {
-      const line = this.rope.update(pose.tip, 0).flatMap((p) => [X(p.x), Y(p.y)]);
-      g.poly(line, false).stroke({ width: thick, color: C.rope });
-    } else {
-      g.moveTo(X(pose.tip.x), Y(pose.tip.y))
-        .lineTo(X(pose.stone.x), Y(pose.stone.y))
-        .stroke({ width: thick, color: C.rope });
+    const ghost = this.game.results.at(-1);
+    const aiming = frame.state === 'ready' || frame.state === 'swinging';
+    this.ghostLabel.visible = aiming && !!ghost;
+    if (!ghost || !(aiming || frame.state === 'inFlight')) return;
+    const { points } = ghost.path;
+    const { width, height } = this.app.screen;
+    for (let i = 0; i < points.length; i += 12) {
+      const x = X(points[i]!.x);
+      const y = Y(points[i]!.y);
+      if (x < -5 || x > width + 5 || y < -5 || y > height + 5) continue;
+      g.circle(x, y, 3.2).fill({ color: INK, alpha: 0.35 });
+      g.circle(x, y, 2.2).fill({ color: 0xffffff, alpha: 0.85 });
     }
-
-    const p = frame.freeStone ?? pose.stone;
-    // Never let the stone shrink out of sight when the camera is far away.
-    const r = Math.max(stoneRadius(frame.stoneMass) * s, 6);
-    g.circle(X(p.x), Y(p.y), r).fill(C.stone).stroke({ width: 1.5, color: C.ink });
-    g.circle(X(p.x) - r * 0.3, Y(p.y) - r * 0.3, r * 0.35).fill({ color: 0xffffff, alpha: 0.25 });
-  }
-
-  private agePuffs(dt: number): void {
-    this.puffs = this.puffs.filter((p) => (p.age += dt) < p.life);
-    for (const p of this.puffs) {
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
-      p.vx *= Math.exp(-dt * 2.2);
-      p.vy = p.vy * Math.exp(-dt * 2.2) - 0.8 * dt;
+    if (!aiming) return;
+    const { position, angleDeg } = ghost.release;
+    const a = (angleDeg * Math.PI) / 180;
+    const x = X(position.x);
+    const y = Y(position.y);
+    const tip = { x: x + Math.cos(a) * 52, y: y - Math.sin(a) * 52 };
+    for (const [thick, color] of [
+      [5, INK],
+      [2.5, 0xffffff],
+    ] as const) {
+      g.circle(x, y, 7).stroke({ width: thick, color });
+      g.moveTo(x, y).lineTo(tip.x, tip.y).stroke({ width: thick, color, cap: 'round' });
+      for (const turn of [2.6, -2.6]) {
+        g.moveTo(tip.x, tip.y)
+          .lineTo(tip.x + Math.cos(a + turn) * 11, tip.y - Math.sin(a + turn) * 11)
+          .stroke({ width: thick, color, cap: 'round' });
+      }
     }
-  }
-
-  private drawPuffs(
-    g: Graphics,
-    X: (x: number) => number,
-    Y: (y: number) => number,
-    s: number,
-  ): void {
-    for (const p of this.puffs) {
-      const f = p.age / p.life;
-      g.circle(X(p.x), Y(p.y), p.size * (1 + f * 1.8) * s).fill({
-        color: C.dust,
-        alpha: 0.55 * (1 - f),
-      });
-    }
+    this.ghostLabel.text = `last ${angleDeg.toFixed(0)}°`;
+    this.ghostLabel.position.set(x - this.ghostLabel.width - 14, y - 28);
   }
 
   /** The castle is off screen during the swing, so a scout's sketch shows the whole field. */
-  private drawInset(frame: Frame, w: number): void {
-    const g = this.inset.clear();
-    const wanted = ['ready', 'swinging', 'inFlight'].includes(frame.state);
-    if (!wanted) return;
-    const { castle, terrain } = this.game.level;
+  private drawInset(frame: Frame, { look }: Set, w: number): void {
+    const { game } = this;
+    this.inset.visible = ['ready', 'swinging', 'inFlight'].includes(frame.state);
+    if (!this.inset.visible) return;
+    const { castle, water } = game.level;
+    const { terrain } = game;
     const width = Math.min(380, w * 0.34);
-    const height = 150;
-    const left = w - width - 20;
-    const top = 20;
-    const x0 = -16;
-    const s = width / (castle.x + castle.w + 12 - x0);
-    const floor = top + height - 14;
-    const X = (x: number): number => left + (x - x0) * s;
-    const Y = (y: number): number => floor - y * s;
-    const inside = (p: Vec): boolean =>
-      X(p.x) > left + 3 && X(p.x) < left + width - 3 && Y(p.y) > top + 3 && Y(p.y) < floor + 8;
-    g.roundRect(left, top, width, height, 8)
-      .fill({ color: 0xf7ecd2, alpha: 0.93 })
-      .stroke({ width: 2, color: C.ink, alpha: 0.7 });
-    for (let x = 0; x < castle.x + castle.w; x += 2) {
-      g.moveTo(X(x), Y(groundHeight(terrain, x)))
-        .lineTo(X(x + 2), Y(groundHeight(terrain, x + 2)))
-        .stroke({ width: 2, color: C.grass });
-    }
-    for (const b of frame.blocks) {
-      const at = turned(b, X, Y);
-      const w = b.w / 2;
-      const h = b.h / 2;
-      g.poly([...at(-w, -h), ...at(w, -h), ...at(w, h), ...at(-w, h)]).fill(C.wallDark);
-    }
-    const { H, L2 } = frame.machine;
-    g.poly([X(-H * 0.7), Y(0), X(0), Y(H + L2 * 0.4), X(H * 0.7), Y(0)]).fill(C.timberDark);
-    const ghost = this.game.results.at(-1)?.path.points ?? [];
-    for (let i = 0; i < ghost.length; i += 40) {
-      if (inside(ghost[i]!)) {
-        g.circle(X(ghost[i]!.x), Y(ghost[i]!.y), 1.3).fill({ color: C.ink, alpha: 0.4 });
+    const height = 156;
+    const pad = 12;
+    const x0 = -18;
+    const x1 = castle.x + castle.w + 12;
+    const ys = terrain.filter((p) => p.x > x0 && p.x < x1).map((p) => p.y);
+    const low = Math.min(0, ...ys);
+    const high = Math.max(castle.y + castle.h + 6, 40, ...ys);
+    const s = Math.min((width - pad * 2) / (x1 - x0), (height - pad * 2 - 12) / (high - low));
+    const X = (x: number): number => width / 2 + (x - (x0 + x1) / 2) * s;
+    const Y = (y: number): number => height - pad - 10 - (y - low) * s;
+    this.inset.position.set(w - width - 20, 18);
+
+    const key = [game.level.id, game.results.length, game.attempts, frame.machine.id, width].join(
+      '/',
+    );
+    if (key !== this.mapKey) {
+      this.mapKey = key;
+      const g = this.map.clear();
+      g.roundRect(4, 6, width, height, 6).fill({ color: 0x1a0f0a, alpha: 0.3 });
+      g.roundRect(0, 0, width, height, 6).fill(PAPER).stroke({ width: 1.5, color: 0x8a6d4a });
+      g.roundRect(5, 5, width - 10, height - 10, 3).stroke({
+        width: 1,
+        color: 0x8a6d4a,
+        alpha: 0.5,
+      });
+      const line: number[] = [];
+      const steps = 120;
+      for (let i = 0; i <= steps; i++) {
+        const px = pad + ((width - pad * 2) * i) / steps;
+        const x = (x0 + x1) / 2 + (px - width / 2) / s;
+        line.push(px, Math.max(Y(groundHeight(terrain, x)), pad));
+      }
+      const floor = height - pad;
+      g.poly([...line, width - pad, floor, pad, floor]).fill({
+        color: look.ground[1]!,
+        alpha: 0.75,
+      });
+      if (water) {
+        const top = Y(groundHeight(terrain, (water.from + water.to) / 2));
+        g.rect(X(water.from), top, X(water.to) - X(water.from), floor - top).fill(look.water[1]);
+      }
+      g.poly(line, false).stroke({ width: 2, color: INK, join: 'round' });
+      for (const b of frame.blocks) {
+        g.rect(X(b.x - b.w / 2), Y(b.y + b.h / 2), Math.max(1, b.w * s), Math.max(1, b.h * s)).fill(
+          0x6b4a3a,
+        );
+      }
+      const { H, L2 } = frame.machine;
+      const size = Math.max(1, 5 / (H * s));
+      g.poly([
+        X(-H * 0.7 * size),
+        Y(0),
+        X(0),
+        Y((H + L2 * 0.4) * size),
+        X(H * 0.7 * size),
+        Y(0),
+      ]).fill(0x4b321d);
+      const past = game.results.at(-1)?.path.points ?? [];
+      for (let i = 0; i < past.length; i += 36) {
+        const x = X(past[i]!.x);
+        const y = Y(past[i]!.y);
+        if (x < 8 || x > width - 8 || y < 8 || y > height - 8) continue;
+        g.circle(x, y, 1.3).fill({ color: INK, alpha: 0.6 });
       }
     }
+    const g = this.mapStone.clear();
     if (frame.freeStone) {
       // Hold a stone that leaves the map at its edge, so it never just disappears.
-      const x = Math.min(Math.max(X(frame.freeStone.x), left + 7), left + width - 7);
-      const y = Math.max(Y(frame.freeStone.y), top + 7);
-      g.circle(x, y, 4).fill(0x9d3b2f);
+      const x = Math.min(Math.max(X(frame.freeStone.x), 9), width - 9);
+      const y = Math.min(Math.max(Y(frame.freeStone.y), 9), height - 9);
+      g.circle(x, y, 5).fill(0xb8442f).stroke({ width: 1.5, color: 0xffffff });
     }
   }
 }

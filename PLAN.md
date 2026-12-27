@@ -1,15 +1,15 @@
 # Plan
 
-Milestones follow section 13 of `prompts/trebuchet-game-prompt.md`. **The owner asked for a pause
-after milestone 2** to check the feel before the rest is built.
+Milestones follow section 13 of `prompts/trebuchet-game-prompt.md`. The owner checked
+the feel after milestones 2 and 3, then asked for the rest in one go.
 
 - [x] 1. Physics core: machines, swing, recoil, flight, collision, unit tests, CI
 - [x] 2. Playable shot: state machine, shot clock, plain renderer, level 1 with a solid target
 - [x] 3. Destruction: Rapier castle, damage, win and lose
-- [ ] 4. All levels: terrain, wind, obstacles, loadouts, budget, `npm run solve`
-- [ ] 5. Narrator: classifier, script, presentation
-- [ ] 6. Art and sound
-- [ ] 7. Polish: menus, progress, accessibility, Endless Siege, performance, docs
+- [x] 4. All levels: terrain, wind, obstacles, loadouts, budget, `npm run solve`
+- [x] 5. Narrator: classifier, script, presentation
+- [x] 6. Art and sound
+- [x] 7. Polish: menus, progress, accessibility, Endless Siege, performance, docs
 
 ## How timing works
 

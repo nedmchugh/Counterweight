@@ -39,13 +39,22 @@ export class ShotClock {
 export class PausableTime {
   private lost = 0;
   private pausedAt: number | null = null;
+  private hold: { from: number; length: number } | null = null;
 
   get paused(): boolean {
     return this.pausedAt !== null;
   }
 
   read(stamp: number): number {
-    return (this.pausedAt === null ? stamp : Math.min(stamp, this.pausedAt)) - this.lost;
+    const time = (this.pausedAt === null ? stamp : Math.min(stamp, this.pausedAt)) - this.lost;
+    if (!this.hold || time <= this.hold.from) return time;
+    return Math.max(this.hold.from, time - this.hold.length);
+  }
+
+  /** Stand still for a moment, starting at a time that `read` gave. This is the hit-stop. */
+  freeze(from: number, length: number): void {
+    if (this.hold) this.lost += this.hold.length;
+    this.hold = { from, length };
   }
 
   pause(stamp: number): void {

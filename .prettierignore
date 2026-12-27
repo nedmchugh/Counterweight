@@ -6,3 +6,5 @@ test-results
 playwright-report
 package-lock.json
 prompts
+tests/e2e/baseline
+public

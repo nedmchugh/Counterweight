@@ -14,13 +14,16 @@
     "test": "vitest run --coverage",
     "test:e2e": "playwright test",
     "test:e2e:docker": "docker run --rm --name counterweight-e2e --init --ipc=host --user \"$(id -u):$(id -g)\" -e HOME=/tmp -v \"$PWD\":/work -w /work mcr.microsoft.com/playwright:v1.66.1-noble npx playwright test",
+    "solve": "vite build --ssr tools/solve.ts --outDir node_modules/.cache/solve --logLevel error && node node_modules/.cache/solve/solve.js",
     "lint": "eslint . && prettier --check .",
     "format": "prettier --write .",
     "typecheck": "tsc --noEmit",
-    "check": "npm run typecheck && npm run lint && npm run test && npm run build && npm run test:e2e"
+    "check": "npm run typecheck && npm run lint && npm run test && npm run solve && npm run build && npm run test:e2e"
   },
   "dependencies": {
     "@dimforge/rapier2d-deterministic-compat": "^0.21.0",
+    "@fontsource/alegreya": "^6.0.0",
+    "@fontsource/almendra": "^6.0.0",
     "pixi.js": "^8.24.0"
   },
   "devDependencies": {

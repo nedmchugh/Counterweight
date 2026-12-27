@@ -1,9 +1,14 @@
 import { type Page, expect, test as base } from '@playwright/test';
+import { EARLY, LATE } from '../../src/narrator/lines';
 
 interface Hook {
   useSteppedClock(): void;
   step(ms: number, frameMs?: number): void;
+  setSeed(seed: number): void;
+  open(id: number): void;
+  show(): void;
   read(): {
+    level: number;
     state: string;
     paused: boolean;
     muted: boolean;
@@ -40,7 +45,10 @@ const state = async (page: Page) => (await read(page)).state;
 async function open(page: Page): Promise<void> {
   await page.goto('/');
   await page.waitForFunction(() => '__game' in window);
-  await page.evaluate(() => window.__game.useSteppedClock());
+  await page.evaluate(() => {
+    window.__game.setSeed(1);
+    window.__game.useSteppedClock();
+  });
 }
 
 /** Through the menus with the keyboard alone, to a loaded machine. */
@@ -83,8 +91,8 @@ async function middle(page: Page): Promise<number> {
 test('title to result with two Space presses, and a good release hits', async ({ page }) => {
   await toReady(page);
   await shoot(page, await middle(page));
-  await expect(page.getByRole('status')).toContainText('Struck');
-  await expect(page.getByRole('status')).toContainText('Release angle');
+  await expect(page.locator('.result')).toContainText('Struck');
+  await expect(page.locator('.result')).toContainText('Release angle');
   expect((await read(page)).results[0]!.outcome).toBe('hit');
   expect((await read(page)).integrity).toBeLessThan(1);
 });
@@ -92,11 +100,16 @@ test('title to result with two Space presses, and a good release hits', async ({
 test('early goes the wrong way, late falls short', async ({ page }) => {
   await toReady(page);
   await shoot(page, 0.6);
-  await expect(page.getByRole('status')).toContainText('too early');
+  await expect(page.locator('.result')).toContainText('too early');
+  const said = async (): Promise<string> => (await page.locator('.unseen').textContent()) ?? '';
+  const early = await said();
+  expect(EARLY.some((line) => early.includes(line))).toBe(true);
   await page.keyboard.press('Space');
   await step(page, 1000);
   await shoot(page, (await middle(page)) + 0.12);
-  await expect(page.getByRole('status')).toContainText('too late');
+  await expect(page.locator('.result')).toContainText('too late');
+  const late = await said();
+  expect(LATE.some((line) => late.includes(line))).toBe(true);
   expect((await read(page)).results.map((r) => r.outcome)).toEqual(['backward', 'short']);
 });
 
@@ -110,9 +123,49 @@ test('good shots breach the wall, and the level can be played again', async ({ p
   expect(await read(page)).toMatchObject({ state: 'levelWon', stars: 3 });
   await expect(page.getByRole('heading', { name: 'The wall is breached' })).toBeVisible();
   await expect(page.getByRole('img', { name: '3 of 3 stars' })).toBeVisible();
-  await page.keyboard.press('Space');
+  await page.getByRole('button', { name: 'Play again' }).click();
   await step(page, 100);
   expect(await read(page)).toMatchObject({ state: 'ready', integrity: 1, shotsLeft: 5 });
+});
+
+test('winning opens the next level, and a reload remembers it', async ({ page }) => {
+  await toReady(page);
+  while ((await state(page)) === 'ready') {
+    await shoot(page, await middle(page));
+    await page.keyboard.press('Space');
+    await step(page, 1000);
+  }
+  await expect(page.getByRole('button', { name: 'Next castle' })).toBeFocused();
+  await page.keyboard.press('Space');
+  await step(page, 100);
+  expect(await read(page)).toMatchObject({ level: 2, state: 'levelIntro' });
+  await open(page);
+  await expect(page.getByRole('button', { name: 'Continue the campaign' })).toBeVisible();
+  await page.getByRole('button', { name: 'Map' }).click();
+  await step(page, 20);
+  await expect(page.getByRole('button', { name: /^2\. Rolling Hills/ })).toBeEnabled();
+  await expect(page.getByRole('button', { name: /^3\. River Valley/ })).toBeDisabled();
+});
+
+test('settings persist, and progress can be erased only after confirming', async ({ page }) => {
+  await open(page);
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await step(page, 20);
+  await page.getByLabel('Assist mode').check();
+  await step(page, 20);
+  await page.getByLabel('Reduced motion').check();
+  await step(page, 20);
+  await open(page);
+  expect((await read(page)).timeScale).toBeCloseTo(0.15);
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await step(page, 20);
+  await expect(page.getByLabel('Reduced motion')).toBeChecked();
+  await page.getByRole('button', { name: 'Reset progress' }).click();
+  await step(page, 20);
+  await expect(page.getByRole('button', { name: 'Keep my progress' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await step(page, 20);
+  await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();
 });
 
 test('running out of shots offers a retry', async ({ page }) => {
@@ -156,7 +209,7 @@ test('holding or mashing Space neither fires twice nor skips a state', async ({ 
   await step(page, ((await middle(page)) / 0.25) * 1000 - 500);
   for (let i = 0; i < 6; i++) await page.keyboard.press('Space');
   expect(await state(page)).toBe('inFlight');
-  for (let i = 0; i < 40 && (await state(page)) !== 'shotResult'; i++) await step(page, 250);
+  for (let i = 0; i < 80 && (await state(page)) !== 'shotResult'; i++) await step(page, 250);
   await page.keyboard.press('Space');
   await step(page, 1000);
   expect((await read(page)).results).toHaveLength(1);
@@ -215,7 +268,7 @@ test('the real clock works too, by real key time stamps', async ({ page }) => {
     .toBe('swinging');
   await expect.poll(async () => (await read(page)).simTime).toBeGreaterThan(0.5);
   await page.keyboard.press('Space');
-  await expect(page.getByRole('status')).toContainText('Release angle', { timeout: 30_000 });
+  await expect(page.locator('.result')).toContainText('Release angle', { timeout: 30_000 });
 });
 
 test('the production build runs from a subpath without the test hook', async ({ page }) => {
@@ -224,3 +277,111 @@ test('the production build runs from a subpath without the test hook', async ({ 
   await expect(page.getByRole('heading', { name: 'The Meadow' })).toBeVisible();
   expect(await page.evaluate(() => '__game' in window)).toBe(false);
 });
+
+for (let level = 1; level <= 10; level++) {
+  test(`level ${level} loads cleanly and can be won`, async ({ page }) => {
+    test.slow();
+    await open(page);
+    await page.evaluate((id) => window.__game.open(id), level);
+    for (const name of ['Continue', 'To the field']) {
+      await expect(page.getByRole('button', { name })).toBeFocused();
+      await page.keyboard.press('Space');
+      await step(page, 20);
+    }
+    await step(page, 1000);
+    while ((await state(page)) === 'ready') {
+      await shoot(page, await middle(page));
+      await page.keyboard.press('Space');
+      await step(page, 1000);
+    }
+    expect(await read(page)).toMatchObject({ level, state: 'levelWon' });
+  });
+}
+
+test('stones too heavy for the machine are refused, with the reason', async ({ page }) => {
+  await open(page);
+  for (let i = 0; i < 2; i++) {
+    await page.keyboard.press('Space');
+    await step(page, 20);
+  }
+  const heavy = page.locator('.panel [data-stone="100"]');
+  await expect(heavy).toBeDisabled();
+  await expect(heavy).toContainText('Too heavy for the small machine');
+});
+
+test('reduced motion follows the system: whole lines at once, and no animation', async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await open(page);
+  await expect(page.locator('html')).toHaveClass(/calm/);
+  await page.keyboard.press('Space');
+  await step(page, 20);
+  const line = await page.locator('.unseen').textContent();
+  expect(line!.length).toBeGreaterThan(20);
+  await expect(page.locator('.panel .line')).toHaveText(line!);
+});
+
+test('the narrator types a line out, and skipping it fires nothing', async ({ page }) => {
+  await open(page);
+  await page.keyboard.press('Space');
+  await step(page, 100);
+  const whole = (await page.locator('.unseen').textContent())!;
+  expect((await page.locator('.panel .line').textContent())!.length).toBeLessThan(whole.length);
+  await page.keyboard.press('Space');
+  await step(page, 100);
+  expect(await state(page)).toBe('loadout');
+});
+
+test('a finished campaign opens Endless Siege, which finds a siege of its own', async ({
+  page,
+}) => {
+  const levels = Object.fromEntries(
+    Array.from({ length: 10 }, (_, i) => [i + 1, { stars: 2, best: 500 }]),
+  );
+  await page.addInitScript(
+    (save) => localStorage.setItem('counterweight.save', save),
+    JSON.stringify({ version: 2, levels }),
+  );
+  await open(page);
+  await page.getByRole('button', { name: 'Endless Siege' }).click();
+  await step(page, 20);
+  await expect(page.getByRole('heading', { name: 'The scouts are out' })).toBeVisible();
+  await expect
+    .poll(
+      async () => {
+        await step(page, 20);
+        return state(page);
+      },
+      { timeout: 30_000 },
+    )
+    .toBe('levelIntro');
+  expect((await read(page)).level).toBe(1001);
+});
+
+test('a corrupt save starts afresh instead of failing', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('counterweight.save', '{"version":2,"lev'));
+  await open(page);
+  await expect(page.getByRole('button', { name: 'Begin the siege' })).toBeVisible();
+});
+
+for (let level = 1; level <= 10; level++) {
+  test(`level ${level} looks as it did`, async ({ page, browserName }) => {
+    test.skip(browserName !== 'chromium', 'One browser is enough to notice a change in the art');
+    await open(page);
+    await page.evaluate((id) => {
+      window.__game.open(id);
+      window.__game.step(7000);
+    }, level);
+    await page.keyboard.press('Space');
+    await step(page, 100);
+    await page.keyboard.press('Space');
+    await step(page, 4000);
+    await page.evaluate(() => window.__game.show());
+    await expect(page).toHaveScreenshot(`level-${level}.png`, {
+      maxDiffPixelRatio: 0.03,
+      // Without a GPU, a full picture can take a few seconds to settle.
+      timeout: 30_000,
+    });
+  });
+}

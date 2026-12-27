@@ -19,8 +19,8 @@ export const TRANSITIONS: Readonly<Record<State, readonly State[]>> = {
   inFlight: ['impact'],
   impact: ['shotResult'],
   shotResult: ['ready', 'levelWon', 'levelLost'],
-  levelWon: ['ready', 'levelIntro', 'title'],
-  levelLost: ['ready', 'levelIntro', 'title'],
+  levelWon: ['ready', 'loadout', 'levelIntro', 'title'],
+  levelLost: ['ready', 'loadout', 'levelIntro', 'title'],
 };
 
 export class StateMachine {

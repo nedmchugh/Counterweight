@@ -2,8 +2,9 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { LEVELS } from '../../src/levels/data';
 import { Castle, initRubble, planCastle } from '../../src/sim/castle';
 import type { Impact } from '../../src/sim/flight';
-import { type Material, MATERIALS, damageFrom } from '../../src/sim/masonry';
+import { type Material, MATERIALS, blowOf, damageFrom } from '../../src/sim/masonry';
 import { makeRng } from '../../src/sim/rng';
+import { roundTerrain } from '../../src/sim/world';
 
 beforeAll(initRubble);
 
@@ -20,7 +21,8 @@ const blow = (speed: number, y = 2): Impact => ({
   normal: { x: -1, y: 0 },
 });
 
-describe.each(LEVELS)('the castle of level $id', ({ castle: plan, terrain, id }) => {
+describe.each(LEVELS)('the castle of level $id', ({ castle: plan, terrain: points, id }) => {
+  const terrain = roundTerrain(points);
   it('fills its plan, without overlaps', () => {
     const blocks = planCastle(plan);
     for (const b of blocks) {
@@ -63,6 +65,16 @@ describe('damage', () => {
       last = d;
     }
     expect(last).toBeGreaterThan(1);
+  });
+
+  it('counts a harder hit for more, always, but eases off for giants', () => {
+    let last = -1;
+    for (let e = 0; e < 2e6; e += 1000) {
+      expect(blowOf(e)).toBeGreaterThan(last);
+      last = blowOf(e);
+    }
+    expect(blowOf(9000)).toBe(9000);
+    expect(last).toBeLessThan(1e5);
   });
 
   it('ranks timber, rubble and dressed stone', () => {

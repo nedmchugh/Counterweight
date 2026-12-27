@@ -64,12 +64,14 @@ class Obstacles {
   private left = Infinity;
   private right = -Infinity;
   private top = -Infinity;
+  private readonly peak: number;
 
   constructor(
     world: World,
     private readonly radius: number,
   ) {
     this.ground = terrainSegments(world.terrain);
+    this.peak = Math.max(...this.ground.map((s) => s.b.y));
     this.walls = [...world.boxes.flatMap(boxSegments), ...(world.walls ?? [])];
     for (const { a, b } of this.walls) {
       this.left = Math.min(this.left, a.x, b.x);
@@ -80,21 +82,40 @@ class Obstacles {
 
   first(p: Vec, q: Vec): Contact | null {
     let best: Contact | null = null;
-    const test = (segments: Segment[], radius: number, surface: Surface): void => {
+    const test = (
+      segments: Segment[],
+      radius: number,
+      surface: Surface,
+      start = 0,
+      ordered = false,
+    ): void => {
       const r = radius;
       const x0 = Math.min(p.x, q.x) - r;
       const x1 = Math.max(p.x, q.x) + r;
       const y0 = Math.min(p.y, q.y) - r;
       const y1 = Math.max(p.y, q.y) + r;
-      for (const s of segments) {
+      for (let i = start; i < segments.length; i++) {
+        const s = segments[i]!;
         const { a, b } = s;
+        if (ordered && a.x > x1) break;
         if ((a.x < x0 && b.x < x0) || (a.x > x1 && b.x > x1)) continue;
         if ((a.y < y0 && b.y < y0) || (a.y > y1 && b.y > y1)) continue;
         const hit = sweepCircle(p, q, radius, s);
         if (hit && (!best || hit.t < best.t)) best = { ...hit, surface };
       }
     };
-    test(this.ground, 0, 'ground');
+    // The ground runs left to right, so go straight to the part below the stone.
+    if (Math.min(p.y, q.y) <= this.peak) {
+      const x = Math.min(p.x, q.x);
+      let low = 0;
+      let high = this.ground.length - 1;
+      while (low < high) {
+        const mid = (low + high) >> 1;
+        if (this.ground[mid]!.b.x < x) low = mid + 1;
+        else high = mid;
+      }
+      test(this.ground, 0, 'ground', low, true);
+    }
     // Most of a flight is nowhere near the castle, and there may be hundreds of sides to try.
     const r = this.radius;
     const near =
@@ -199,6 +220,19 @@ export function simulateFlight(
   throw new Error('The stone never came down');
 }
 
+function inWater({ water }: World, x: number): boolean {
+  return !!water && x >= water.from && x <= water.to;
+}
+
+/** Straight down, and that is the end of it. */
+function sink(from: Vec, dt: number): Path {
+  const points = Array.from({ length: Math.round(0.8 / dt) }, (_, i) => ({
+    x: from.x,
+    y: from.y - 2.5 * i * dt,
+  }));
+  return new Path(points, (points.length - 1) * dt, dt);
+}
+
 export interface Tumble {
   readonly path: Path;
   /** Set if the stone skips or rolls into the castle, which ends the tumble there. */
@@ -208,6 +242,7 @@ export interface Tumble {
 /** After touching the ground: bounce, roll, and stop or run into the castle. */
 export function simulateTumble(impact: Impact, mass: number, world: World): Tumble {
   const dt = SWING_DT;
+  if (inWater(world, impact.position.x)) return { path: sink(impact.position, dt), strike: null };
   const radius = stoneRadius(mass);
   const obstacles = obstaclesOf(world, radius);
   const points: Vec[] = [impact.position];
@@ -245,6 +280,11 @@ export function simulateTumble(impact: Impact, mass: number, world: World): Tumb
       if (hit) {
         p = nudge(lerpVec(p, next.p, hit.t), hit.normal);
         v = bounce(next.v, hit.normal);
+        if (inWater(world, p.x)) {
+          const under = sink(p, dt);
+          points.push(...under.points);
+          break;
+        }
         rolling =
           hit.surface === 'ground' && v.x * hit.normal.x + v.y * hit.normal.y < TUMBLE.rollBelow;
       } else {

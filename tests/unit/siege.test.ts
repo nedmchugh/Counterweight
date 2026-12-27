@@ -54,6 +54,15 @@ describe('a siege', () => {
     expect(game.state).toBe('ready');
     game.retry(now + 9000);
     expect(game.state).toBe('ready');
+    expect(game.attempts).toBe(2);
+  });
+
+  it('lets a beaten player choose another machine', () => {
+    const { game } = siege(null);
+    game.rethink();
+    expect(game.state).toBe('loadout');
+    expect(game.results).toEqual([]);
+    expect(game.attempts).toBe(2);
   });
 
   it('brings down the same stones every time', () => {

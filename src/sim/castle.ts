@@ -3,7 +3,7 @@ import type { Segment } from './collide';
 import { G } from './constants';
 import type { Impact } from './flight';
 import { stoneRadius } from './machines';
-import { MASONRY, MATERIALS, type Material, damageFrom } from './masonry';
+import { MASONRY, MATERIALS, type Material, blowOf, damageFrom } from './masonry';
 import { makeRng } from './rng';
 import type { Vec } from './vec';
 import { terrainSegments } from './world';
@@ -22,34 +22,69 @@ export interface BlockPlan {
   readonly material: Material;
 }
 
+export type CastleStyle = 'twin' | 'keep' | 'stair' | 'citadel';
+
 export interface CastlePlan {
   /** Near face, base height, width and height, m. */
   readonly x: number;
   readonly y: number;
   readonly w: number;
   readonly h: number;
+  readonly style?: CastleStyle;
+  /** Multiplies the toughness of every block. 1 if left out. */
+  readonly strength?: number;
 }
 
 const COURSE = 1.4;
 const BLOCK = 2;
 
-/** Two towers, a lower curtain wall with a gate, and timber hoardings along the top. */
-export function planCastle({ x, y, w, h }: CastlePlan): BlockPlan[] {
+interface Part {
+  /** Share of the castle's width, and of its height. */
+  readonly share: number;
+  readonly tall: number;
+  readonly material: Material;
+  readonly gate?: boolean;
+}
+
+/** Each castle is a row of towers (dressed stone) and curtain walls (rubble), left to right. */
+const STYLES: Readonly<Record<CastleStyle, readonly Part[]>> = {
+  twin: [
+    { share: 0.25, tall: 1, material: 'dressed' },
+    { share: 0.5, tall: 0.7, material: 'rubble', gate: true },
+    { share: 0.25, tall: 1, material: 'dressed' },
+  ],
+  keep: [
+    { share: 0.27, tall: 0.55, material: 'rubble' },
+    { share: 0.46, tall: 1, material: 'dressed', gate: true },
+    { share: 0.27, tall: 0.55, material: 'rubble' },
+  ],
+  stair: [
+    { share: 0.3, tall: 0.5, material: 'rubble' },
+    { share: 0.4, tall: 0.75, material: 'rubble', gate: true },
+    { share: 0.3, tall: 1, material: 'dressed' },
+  ],
+  citadel: [
+    { share: 0.2, tall: 0.75, material: 'dressed' },
+    { share: 0.15, tall: 0.5, material: 'rubble' },
+    { share: 0.3, tall: 1, material: 'dressed', gate: true },
+    { share: 0.15, tall: 0.5, material: 'rubble' },
+    { share: 0.2, tall: 0.75, material: 'dressed' },
+  ],
+};
+
+export function planCastle({ x, y, w, h, style = 'twin' }: CastlePlan): BlockPlan[] {
   const plan: BlockPlan[] = [];
   const put = (left: number, bottom: number, bw: number, bh: number, material: Material): void => {
     plan.push({ x: x + left + bw / 2, y: y + bottom + bh / 2, w: bw, h: bh, material });
   };
   const courses = Math.max(3, Math.round(h / COURSE));
   const course = h / courses;
-  const tower = Math.round((w * 0.25) / BLOCK) * BLOCK;
-  const wallCourses = Math.round((courses - 1) * 0.7);
   const gateCourses = 2;
-  const gateLeft = w / 2 - 1.5;
 
   // Alternate courses start with a half block, so the joints are staggered.
   const row = (left: number, right: number, i: number, material: Material): void => {
     let at = left;
-    if (i % 2 === 1) {
+    if (i % 2 === 1 && right - left > BLOCK / 2) {
       put(at, i * course, BLOCK / 2, course, material);
       at += BLOCK / 2;
     }
@@ -59,40 +94,43 @@ export function planCastle({ x, y, w, h }: CastlePlan): BlockPlan[] {
       at += bw;
     }
   };
-  for (let i = 0; i < courses - 1; i++) {
-    row(0, tower, i, 'dressed');
-    row(w - tower, w, i, 'dressed');
-    if (i >= wallCourses) continue;
-    if (i < gateCourses) {
-      row(tower, gateLeft, i, 'rubble');
-      put(gateLeft, i * course, 3, course, 'iron');
-      row(gateLeft + 3, w - tower, i, 'rubble');
-    } else if (i === gateCourses) {
-      // One long lintel carries the wall over the gate.
-      row(tower, gateLeft - 1, i, 'rubble');
-      put(gateLeft - 1, i * course, 5, course, 'dressed');
-      row(gateLeft + 4, w - tower, i, 'rubble');
-    } else {
-      row(tower, w - tower, i, 'rubble');
-    }
-  }
-  const crown = (left: number, right: number, i: number): void => {
-    for (
-      let at = left;
-      at + 1.2 <= right + 1e-6;
-      at += (right - left - 1.2) / merlons(right - left)
-    ) {
-      put(at, i * course, 1.2, course * 0.9, 'timber');
-    }
-  };
-  crown(0, tower, courses - 1);
-  crown(w - tower, w, courses - 1);
-  crown(tower + 0.8, w - tower - 0.8, wallCourses);
-  return plan;
-}
 
-function merlons(width: number): number {
-  return Math.max(1, Math.floor(width / 2.4));
+  let from = 0;
+  let sum = 0;
+  const parts = STYLES[style].map((part) => {
+    sum += part.share;
+    const left = from;
+    from = Math.round(sum * w);
+    return { ...part, left, right: from, rows: Math.round((courses - 1) * part.tall) };
+  });
+  parts.forEach(({ left, right, rows, material, gate }, n) => {
+    const gateLeft = (left + right) / 2 - 1.5;
+    for (let i = 0; i < rows; i++) {
+      if (gate && i < gateCourses) {
+        row(left, gateLeft, i, material);
+        put(gateLeft, i * course, 3, course, 'iron');
+        row(gateLeft + 3, right, i, material);
+      } else if (gate && i === gateCourses) {
+        // One long lintel carries the wall over the gate.
+        const a = Math.max(left, gateLeft - 1);
+        const b = Math.min(right, gateLeft + 4);
+        row(left, a, i, material);
+        put(a, i * course, b - a, course, 'dressed');
+        row(b, right, i, material);
+      } else {
+        row(left, right, i, material);
+      }
+    }
+    // Timber hoardings along the top, set in a little where a taller neighbour stands.
+    const a = left + ((parts[n - 1]?.rows ?? 0) > rows ? 0.8 : 0);
+    const b = right - ((parts[n + 1]?.rows ?? 0) > rows ? 0.8 : 0);
+    const gaps = Math.floor((b - a) / 2.4);
+    for (let k = 0; k <= gaps; k++) {
+      const at = gaps === 0 ? (b - a - 1.2) / 2 : ((b - a - 1.2) * k) / gaps;
+      put(a + at, rows * course, 1.2, course * 0.9, 'timber');
+    }
+  });
+  return plan;
 }
 
 interface Place {
@@ -140,6 +178,8 @@ interface Chunk {
 }
 
 export interface BlockView extends Place {
+  /** Where it was built. The same object every time, so it also tells blocks apart. */
+  readonly plan: BlockPlan;
   readonly w: number;
   readonly h: number;
   readonly material: Material;
@@ -158,11 +198,6 @@ export interface ChunkView extends Place {
 const SOLID = 0x0001;
 const CHUNK = 0x0002;
 const groups = (member: number, filter: number): number => ((member << 16) | filter) >>> 0;
-
-const placeOf = (body: RAPIER.RigidBody): Place => {
-  const { x, y } = body.translation();
-  return { x, y, angle: body.rotation() };
-};
 
 const between = (a: Place, b: Place, t: number): Place => ({
   x: a.x + (b.x - a.x) * t,
@@ -187,6 +222,7 @@ export class Castle {
   private stillFor = 0;
   private steps = 0;
   private active = false;
+  private readonly strength: number;
   private readonly fullArea: number;
 
   constructor(
@@ -195,14 +231,24 @@ export class Castle {
     seed: number,
   ) {
     this.random = makeRng(seed);
+    this.strength = plan.strength ?? 1;
     this.physics.timestep = MASONRY.dt;
     for (const { a, b } of terrainSegments(terrain)) {
       // Solid ground, not a thin line, so nothing can be squeezed through it.
-      const ax = Math.max(a.x, plan.x - 1000);
-      const bx = Math.min(b.x, plan.x + 1000);
+      const ax = Math.max(a.x, plan.x - 250);
+      const bx = Math.min(b.x, plan.x + 250);
       if (bx <= ax) continue;
       const hull = RAPIER.ColliderDesc.convexHull(
-        new Float32Array([ax, a.y, bx, b.y, bx, b.y - 40, ax, a.y - 40]),
+        new Float32Array([
+          ax - plan.x,
+          a.y - plan.y,
+          bx - plan.x,
+          b.y - plan.y,
+          bx - plan.x,
+          b.y - plan.y - 40,
+          ax - plan.x,
+          a.y - plan.y - 40,
+        ]),
       );
       if (hull)
         this.physics.createCollider(
@@ -215,17 +261,30 @@ export class Castle {
     this.layMortar();
     for (let i = 0; i < 60; i++) this.physics.step();
     for (const b of this.blocks) {
-      b.home = placeOf(b.body);
+      b.home = this.placeOf(b.body);
       b.before = b.home;
     }
     this.fullArea = this.standingArea();
     this.freeze();
   }
 
+  /**
+   * Rapier works in 32-bit numbers, too coarse for joints hundreds of meters out. So it sees every
+   * castle standing at its own origin, and only this class knows the difference.
+   */
+  private placeOf(body: RAPIER.RigidBody): Place {
+    const { x, y } = body.translation();
+    return { x: x + this.plan.x, y: y + this.plan.y, angle: body.rotation() };
+  }
+
+  private local(p: Vec): Vec {
+    return { x: p.x - this.plan.x, y: p.y - this.plan.y };
+  }
+
   private addBlock(plan: BlockPlan): void {
     const body = this.physics.createRigidBody(
       RAPIER.RigidBodyDesc.dynamic()
-        .setTranslation(plan.x, plan.y)
+        .setTranslation(plan.x - this.plan.x, plan.y - this.plan.y)
         .setLinearDamping(0.05)
         .setAngularDamping(0.2),
     );
@@ -238,7 +297,7 @@ export class Castle {
         .setCollisionGroups(groups(SOLID, SOLID | CHUNK)),
       body,
     );
-    const home = placeOf(body);
+    const home = this.placeOf(body);
     const grounded = plan.y - plan.h / 2 < this.plan.y + 0.01;
     this.blocks.push({
       grounded,
@@ -278,6 +337,9 @@ export class Castle {
           b.body,
           true,
         );
+        // Mortar already holds these two apart. Contact as well makes the solver fight itself, and a
+        // castle at rest can shake itself to pieces.
+        joint.setContactsEnabled(false);
         const strength = Math.min(MATERIALS[p.material].mortar, MATERIALS[q.material].mortar);
         this.bonds.push({ a, b, joint, onA, onB, strength });
       }
@@ -300,7 +362,8 @@ export class Castle {
     const speed = Math.hypot(v.x, v.y);
     const into = Math.min(0, v.x * n.x + v.y * n.y);
     const direct = into * into;
-    const energy = 0.5 * mass * (direct + MASONRY.glanceShare * (speed * speed - direct));
+    const full = 0.5 * mass * (direct + MASONRY.glanceShare * (speed * speed - direct));
+    const energy = blowOf(full) / this.strength;
     const reach = MASONRY.blastReach * Math.cbrt(energy) + stoneRadius(mass);
     const aim = { x: v.x / (speed || 1), y: v.y / (speed || 1) };
 
@@ -312,7 +375,7 @@ export class Castle {
     const force = new Map<Block, number>();
     for (const b of this.blocks) {
       b.body.wakeUp();
-      const p = placeOf(b.body);
+      const p = this.placeOf(b.body);
       const c = Math.cos(p.angle);
       const s = Math.sin(p.angle);
       const lx = c * (at.x - p.x) + s * (at.y - p.y);
@@ -324,18 +387,21 @@ export class Castle {
       const share = Math.max(0, 1 - gap / reach) ** 2;
       if (share > 0) force.set(b, share);
     }
+    // The same easing as for energy, so a huge stone does not blow the castle over the horizon.
+    const momentum =
+      Math.sqrt(2 * mass * energy) * Math.sqrt(MASONRY.fullMass / Math.max(mass, MASONRY.fullMass));
     const total = [...force.values()].reduce((sum, f) => sum + f, 0);
     const crack = MASONRY.crackReach * Math.cbrt(energy);
     this.breakBonds((bond) => {
-      const p = worldPoint(placeOf(bond.a.body), bond.onA);
+      const p = worldPoint(this.placeOf(bond.a.body), bond.onA);
       const reachHere = crack / bond.strength;
       // What stood on the broken part comes loose too, so a low hit can bring down a whole tower.
       const drop = p.y > at.y ? 0 : at.y - p.y;
       return Math.hypot(p.x - at.x, drop) < reachHere;
     });
     for (const [b, share] of force) {
-      const push = (MASONRY.shove * mass * speed * share) / total;
-      const p = b.body.translation();
+      const push = (MASONRY.shove * momentum * share) / total;
+      const p = this.placeOf(b.body);
       const away = Math.hypot(p.x - at.x, p.y - at.y) || 1;
       // Onward with the stone and outward from the blow. Never down: the blocks below would hold.
       const dx = aim.x + (p.x - at.x) / away;
@@ -343,7 +409,7 @@ export class Castle {
       const d = Math.hypot(dx, dy);
       b.body.applyImpulseAtPoint(
         { x: (dx / d) * push, y: (dy / d) * push },
-        { x: p.x, y: p.y + b.plan.h * 0.15 },
+        this.local({ x: p.x, y: p.y + b.plan.h * 0.15 }),
         true,
       );
       const { x, y } = b.body.linvel();
@@ -357,7 +423,7 @@ export class Castle {
     const r = stoneRadius(mass);
     const body = this.physics.createRigidBody(
       RAPIER.RigidBodyDesc.dynamic()
-        .setTranslation(at.x, at.y)
+        .setTranslation(at.x - this.plan.x, at.y - this.plan.y)
         .setLinvel(v.x * MASONRY.stoneKeeps, v.y * MASONRY.stoneKeeps)
         .setAngularDamping(1.5)
         .setCcdEnabled(true),
@@ -370,7 +436,7 @@ export class Castle {
         .setCollisionGroups(groups(SOLID, SOLID)),
       body,
     );
-    return { body, before: placeOf(body) };
+    return { body, before: this.placeOf(body) };
   }
 
   private hurt(b: Block, energy: number): void {
@@ -455,7 +521,7 @@ export class Castle {
   }
 
   private shatter(b: Block): void {
-    const at = placeOf(b.body);
+    const at = this.placeOf(b.body);
     const v = b.body.linvel();
     const w = b.plan.w / 2;
     const h = b.plan.h / 2;
@@ -469,7 +535,7 @@ export class Castle {
       const p = worldPoint(at, { x: (sx * w) / 2, y: (sy * h) / 2 });
       const body = this.physics.createRigidBody(
         RAPIER.RigidBodyDesc.dynamic()
-          .setTranslation(p.x, p.y)
+          .setTranslation(p.x - this.plan.x, p.y - this.plan.y)
           .setRotation(at.angle)
           .setLinvel(v.x + sx * this.random() * 3, v.y + this.random() * 4)
           .setAngvel((this.random() - 0.5) * 12),
@@ -487,7 +553,7 @@ export class Castle {
         h: h * size,
         material: b.plan.material,
         age: 0,
-        before: placeOf(body),
+        before: this.placeOf(body),
       });
     }
   }
@@ -496,22 +562,23 @@ export class Castle {
   step(): void {
     if (!this.active) return;
     this.steps++;
-    for (const b of this.blocks) b.before = placeOf(b.body);
-    for (const c of this.chunks) c.before = placeOf(c.body);
-    if (this.stone) this.stone.before = placeOf(this.stone.body);
+    for (const b of this.blocks) b.before = this.placeOf(b.body);
+    for (const c of this.chunks) c.before = this.placeOf(c.body);
+    if (this.stone) this.stone.before = this.placeOf(this.stone.body);
     this.physics.step();
 
     let fastest = this.stone ? Math.hypot(...speedOf(this.stone.body)) * 0.2 : 0;
     for (const b of this.blocks) {
       const [vx, vy] = speedOf(b.body);
       const change = Math.hypot(vx - b.speed.x, vy - b.speed.y) - MASONRY.knockIgnore;
-      if (change > 0) this.hurt(b, 0.5 * b.body.mass() * change * change * MASONRY.knockShare);
+      if (change > 0)
+        this.hurt(b, (0.5 * b.body.mass() * change * change * MASONRY.knockShare) / this.strength);
       b.speed = { x: vx, y: vy };
       fastest = Math.max(fastest, Math.hypot(vx, vy));
     }
     this.breakBonds((bond) => {
-      const a = placeOf(bond.a.body);
-      const b = placeOf(bond.b.body);
+      const a = this.placeOf(bond.a.body);
+      const b = this.placeOf(bond.b.body);
       const p = worldPoint(a, bond.onA);
       const q = worldPoint(b, bond.onB);
       return (
@@ -541,11 +608,11 @@ export class Castle {
       b.body.collider(0).setFriction(MASONRY.friction);
       b.body.sleep();
       b.speed = { x: 0, y: 0 };
-      b.before = placeOf(b.body);
+      b.before = this.placeOf(b.body);
     }
     for (const c of this.chunks) this.physics.removeRigidBody(c.body);
     this.chunks = [];
-    if (this.stone) this.stone.before = placeOf(this.stone.body);
+    if (this.stone) this.stone.before = this.placeOf(this.stone.body);
   }
 
   /** Take the spent stone away before the next shot. */
@@ -555,7 +622,7 @@ export class Castle {
   }
 
   private stands(b: Block): boolean {
-    const p = placeOf(b.body);
+    const p = this.placeOf(b.body);
     return (
       Math.hypot(p.x - b.home.x, p.y - b.home.y) < MASONRY.standingShift &&
       Math.abs(p.angle - b.home.angle) < MASONRY.standingTilt
@@ -577,7 +644,7 @@ export class Castle {
   /** Every side of every block, for the stone to hit. */
   walls(): Segment[] {
     return this.blocks.flatMap((b) => {
-      const p = placeOf(b.body);
+      const p = this.placeOf(b.body);
       const w = b.plan.w / 2;
       const h = b.plan.h / 2;
       const c = [
@@ -593,7 +660,8 @@ export class Castle {
   /** `t` runs from the last step's start, 0, to its end, 1. */
   blockViews(t = 1): BlockView[] {
     return this.blocks.map((b) => ({
-      ...between(b.before, placeOf(b.body), t),
+      ...between(b.before, this.placeOf(b.body), t),
+      plan: b.plan,
       w: b.plan.w,
       h: b.plan.h,
       material: b.plan.material,
@@ -603,7 +671,7 @@ export class Castle {
 
   chunkViews(t = 1): ChunkView[] {
     return this.chunks.map((c) => ({
-      ...between(c.before, placeOf(c.body), t),
+      ...between(c.before, this.placeOf(c.body), t),
       w: c.w,
       h: c.h,
       material: c.material,
@@ -612,7 +680,7 @@ export class Castle {
   }
 
   stoneAt(t = 1): Vec | null {
-    return this.stone ? between(this.stone.before, placeOf(this.stone.body), t) : null;
+    return this.stone ? between(this.stone.before, this.placeOf(this.stone.body), t) : null;
   }
 
   /** Release the memory held outside JavaScript. The castle is unusable afterwards. */

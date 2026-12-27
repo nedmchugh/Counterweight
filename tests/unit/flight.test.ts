@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { sweepCircle } from '../../src/sim/collide';
 import { G } from '../../src/sim/constants';
 import { simulateFlight, simulateTumble } from '../../src/sim/flight';
-import { FLAT_WORLD, groundHeight, type World } from '../../src/sim/world';
+import { FLAT_WORLD, groundHeight, roundTerrain, type World } from '../../src/sim/world';
 
 const start = { x: 0, y: 0 };
 const launch = { x: 30, y: 30 };
@@ -82,6 +82,39 @@ describe('tumble', () => {
       expect(strike?.time).toBe(path.duration);
       expect(path.at(99)).toEqual(strike?.position);
     }
+  });
+});
+
+describe('water', () => {
+  it('swallows a stone, whether it lands there or bounces in', () => {
+    const f = simulateFlight(start, launch, 25, FLAT_WORLD);
+    const x = f.impact.position.x;
+    for (const water of [
+      { from: x - 5, to: x + 5 },
+      { from: x + 3, to: x + 90 },
+    ]) {
+      const { path, strike } = simulateTumble(f.impact, 25, { ...FLAT_WORLD, water });
+      expect(strike).toBeNull();
+      expect(path.at(99).y).toBeLessThan(-1);
+    }
+  });
+});
+
+describe('rounded terrain', () => {
+  it('keeps every given point, stays between them, and leaves flats flat', () => {
+    const points = [
+      { x: 0, y: 0 },
+      { x: 20, y: 0 },
+      { x: 60, y: 30 },
+      { x: 90, y: -5 },
+    ];
+    const line = roundTerrain(points);
+    for (const p of points) expect(groundHeight(line, p.x)).toBeCloseTo(p.y);
+    expect(line.every((p, i) => i === 0 || p.x > line[i - 1]!.x)).toBe(true);
+    expect(Math.max(...line.map((p) => p.y))).toBe(30);
+    expect(Math.min(...line.map((p) => p.y))).toBe(-5);
+    expect(groundHeight(line, 10)).toBe(0);
+    expect(roundTerrain([{ x: 0, y: 0 }])).toHaveLength(1);
   });
 });
 

@@ -1,5 +1,6 @@
 import type { Level } from '../levels/schema';
-import { type BlockView, Castle, type ChunkView } from '../sim/castle';
+import { buildCastle, worldOf } from '../levels/solver';
+import type { BlockView, Castle, ChunkView } from '../sim/castle';
 import {
   type Flight,
   type Impact,
@@ -13,7 +14,7 @@ import { MACHINES, type MachineId, type MachineSpec } from '../sim/machines';
 import { Recoil, Swing, type Release, type SwingState, poseOf, startState } from '../sim/trebuchet';
 import type { Vec } from '../sim/vec';
 import { type HitWindow, findHitWindow } from '../sim/window';
-import type { World } from '../sim/world';
+import { type World, roundTerrain } from '../sim/world';
 import { PausableTime, ShotClock } from './clock';
 import { FEEL } from './feel';
 import { type Score, scoreLevel } from './scoring';
@@ -100,8 +101,8 @@ function strikeOf(shot: Shot): Impact | null {
 }
 
 export class Game {
-  private readonly machine = new StateMachine();
-  private readonly time = new PausableTime();
+  private machine = new StateMachine();
+  private time = new PausableTime();
   private spec: MachineSpec;
   private stone: number;
   private shot: Shot | null = null;
@@ -110,25 +111,70 @@ export class Game {
   private impactSince = -Infinity;
   private windowCache: { key: string; window: HitWindow | null } | null = null;
   results: ShotResult[] = [];
+  /** Slower swings, chosen by the player. */
+  assist = false;
+  /** No hit-stop. Set for players who want less motion. */
+  calm = false;
+  /** How often this level has been started since it was opened. */
+  attempts = 1;
   private castle: Castle;
   private world: World;
 
-  constructor(readonly level: Level) {
-    this.castle = this.buildCastle();
+  constructor(public level: Level) {
+    this.castle = buildCastle(level);
     this.world = this.survey();
-    this.spec = MACHINES[level.machines[0]!];
-    this.stone = level.defaultStone;
+    this.terrain = roundTerrain(level.terrain);
+    [this.spec, this.stone] = this.usualLoadout();
   }
 
-  private buildCastle(): Castle {
-    return new Castle(this.level.castle, this.level.terrain, this.level.id);
+  /** The ground line as simulated and drawn. */
+  terrain: readonly Vec[];
+
+  private usualLoadout(): [MachineSpec, number] {
+    const { machines, defaultStone } = this.level;
+    return [MACHINES[machines[0]!], defaultStone];
+  }
+
+  /** Simulation seconds per real second of the swing. */
+  get timeScale(): number {
+    return this.level.timeScale * (this.assist ? FEEL.assistScale : 1);
+  }
+
+  get timingGlow(): boolean {
+    return this.level.timingGlow || this.assist;
+  }
+
+  /** Leave whatever is going on and open a level at its introduction. */
+  load(level: Level): void {
+    this.leave();
+    this.level = level;
+    this.terrain = roundTerrain(level.terrain);
+    this.rebuild();
+    this.attempts = 1;
+    [this.spec, this.stone] = this.usualLoadout();
+    this.machine.to('levelIntro');
+  }
+
+  /** Back to the title. A fresh start and not a step in the play, so any state will do. */
+  leave(): void {
+    this.machine = new StateMachine();
+    this.time = new PausableTime();
+    this.shot = null;
+    this.results = [];
+  }
+
+  private rebuild(): void {
+    this.castle.free();
+    this.castle = buildCastle(this.level);
+    this.results = [];
+    this.shot = null;
+    this.world = this.survey();
   }
 
   /** The world as the next stone will find it. */
   private survey(): World {
-    const { terrain, wind } = this.level;
     this.windowCache = null;
-    return { terrain, wind, boxes: [], walls: this.castle.walls() };
+    return worldOf(this.level, this.castle);
   }
 
   get integrity(): number {
@@ -149,9 +195,8 @@ export class Game {
     if (this.state !== 'levelWon' && this.state !== 'levelLost') return;
     if (now - this.resultSince < FEEL.pressGuard * 1000) return;
     this.machine.to('ready');
-    this.castle.free();
-    this.castle = this.buildCastle();
-    this.results = [];
+    this.attempts++;
+    this.rebuild();
     this.reload(now);
   }
 
@@ -187,6 +232,21 @@ export class Game {
     this.reload(this.time.read(stamp));
   }
 
+  /** Machines are settled before the first shot; stones may change between shots. */
+  chooseMachine(id: MachineId): boolean {
+    if (this.state !== 'loadout' || !this.level.machines.includes(id)) return false;
+    this.spec = MACHINES[id];
+    if (!this.spec.stones.includes(this.stone)) this.stone = this.spec.stones.at(-1)!;
+    return true;
+  }
+
+  /** From a finished level, back to choosing a machine, with the castle rebuilt. */
+  rethink(): void {
+    this.machine.to('loadout');
+    this.attempts++;
+    this.rebuild();
+  }
+
   chooseStone(mass: number): boolean {
     if (this.state !== 'loadout' && this.state !== 'ready') return false;
     if (!this.spec.stones.includes(mass)) return false;
@@ -211,7 +271,7 @@ export class Game {
     if (this.state === 'ready' && now - this.readySince >= guard) {
       this.shot = {
         swing: new Swing(this.spec, this.stone),
-        clock: new ShotClock(now, this.level.timeScale),
+        clock: new ShotClock(now, this.timeScale),
         automatic: false,
         window: this.goodWindow,
         before: this.integrity,
@@ -264,7 +324,7 @@ export class Game {
         this.impactSince = now;
       }
       const strike = strikeOf(shot);
-      if (strike && this.state === 'impact') this.crumble(shot, strike, sinceRelease);
+      if (strike && this.state === 'impact') this.crumble(shot, strike, sinceRelease, now);
       if (this.state === 'impact') {
         const watched = (now - this.impactSince) / 1000;
         const settled = Math.max(FEEL.minImpactTime, shot.tumble.path.duration);
@@ -285,12 +345,18 @@ export class Game {
    * Bring the falling masonry up to date. The number of steps already taken, and never the frame
    * rate, decides what happens in each one.
    */
-  private crumble(shot: Shot, strike: Impact, sinceRelease: number): void {
+  private crumble(shot: Shot, strike: Impact, sinceRelease: number, now: number): void {
     const since = sinceRelease - strike.time;
     if (since < 0) return;
     if (!shot.struck) {
       this.castle.strike(strike, this.stone);
       shot.struck = true;
+      if (!this.calm) {
+        const { x, y } = strike.velocity;
+        const force = Math.min((this.stone * (x * x + y * y)) / 2 / 200_000, 1);
+        const { hitStopLeast, hitStopMost } = FEEL;
+        this.time.freeze(now, hitStopLeast + (hitStopMost - hitStopLeast) * Math.sqrt(force));
+      }
     }
     const due = Math.floor(since / MASONRY.dt);
     for (let i = 0; i < MAX_RUBBLE_STEPS && shot.rubbleSteps < due; i++) {

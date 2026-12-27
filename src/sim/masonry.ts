@@ -27,6 +27,11 @@ export const MASONRY = {
   blastReach: 0.4,
   /** Mortar cracks this far around a blow, and in everything above it, in the same units. */
   crackReach: 0.35,
+  /** Above this energy, J, the rest counts for less, by this power. */
+  fullEnergy: 12000,
+  easing: 0.4,
+  /** Stones above this mass, kg, shove no harder than one of this mass at the same energy. */
+  fullMass: 25,
   /** Share of a scraping blow's sideways energy that still counts. */
   glanceShare: 0.25,
   /** Shove given to blocks inside the blast, as a multiple of the stone's momentum. */
@@ -66,4 +71,13 @@ export const MASONRY = {
 /** Share of an untouched block's health lost to a blow. Never falls as the energy rises. */
 export function damageFrom(energy: number, material: Material): number {
   return Math.max(0, energy) / MATERIALS[material].toughness;
+}
+
+/**
+ * The energy a hit counts for. The biggest stone carries a hundred times the energy of the smallest,
+ * and unchecked it would leave no castle at all. Still always more for a harder hit.
+ */
+export function blowOf(energy: number): number {
+  const { fullEnergy, easing } = MASONRY;
+  return energy <= fullEnergy ? energy : fullEnergy * (energy / fullEnergy) ** easing;
 }

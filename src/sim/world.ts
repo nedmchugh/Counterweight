@@ -15,6 +15,8 @@ export interface World {
   readonly boxes: readonly Box[];
   /** Loose sides of whatever else the stone can hit, such as the blocks of a castle. */
   readonly walls?: readonly Segment[];
+  /** A stretch of open water, whose surface is the terrain line. Stones that touch it sink. */
+  readonly water?: { readonly from: number; readonly to: number };
   /** Horizontal wind, m/s. Negative blows from the castle toward the player. */
   readonly wind: number;
 }
@@ -56,4 +58,22 @@ export function boxSegments(box: Box): Segment[] {
     { a: tl, b: tr },
     { a: tr, b: br },
   ];
+}
+
+/**
+ * Fill in a rounded ground line between the points given in the level data. It eases from one height
+ * to the next, so it never rises above or dips below them and flat stretches stay flat.
+ */
+export function roundTerrain(points: readonly Vec[], step = 3): Vec[] {
+  const out: Vec[] = points.slice(0, 1);
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1]!;
+    const b = points[i]!;
+    const parts = a.y === b.y ? 1 : Math.max(1, Math.round((b.x - a.x) / step));
+    for (let k = 1; k <= parts; k++) {
+      const f = k / parts;
+      out.push({ x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * (f * f * (3 - 2 * f)) });
+    }
+  }
+  return out;
 }

@@ -11,7 +11,12 @@ export default defineConfig(({ mode }) => ({
     testTimeout: 20_000,
     coverage: {
       include: ['src/sim/**', 'src/game/**', 'src/narrator/**', 'src/levels/**'],
-      thresholds: { lines: 90 },
+      thresholds: {
+        lines: 90,
+        'src/sim/**': { lines: 90 },
+        'src/game/**': { lines: 90 },
+        'src/narrator/**': { lines: 90 },
+      },
     },
   },
 }));
