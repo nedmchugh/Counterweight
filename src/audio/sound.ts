@@ -9,6 +9,7 @@ export class Sound {
   private whoosh!: { filter: BiquadFilterNode; gain: GainNode };
   private creak!: { osc: OscillatorNode; gain: GainNode };
   private previous: Frame['state'] = 'title';
+  private chunks = 0;
   muted = false;
 
   /** Browsers allow sound only after the player has done something. */
@@ -57,6 +58,11 @@ export class Sound {
     this.whoosh.gain.gain.setTargetAtTime(Math.min(speed / 28, 1.2) ** 2 * 0.9, now, 0.03);
     this.creak.osc.frequency.setTargetAtTime(34 + speed * 2.6, now, 0.05);
     this.creak.gain.gain.setTargetAtTime(speed > 0.2 ? 0.07 : 0, now, 0.05);
+
+    // Masonry bursting: louder the more of it goes at once.
+    const burst = frame.chunks.length - this.chunks;
+    this.chunks = frame.chunks.length;
+    if (burst > 0) this.thump(46 + burst, 0.5, Math.min(0.15 + burst * 0.03, 0.7));
 
     if (frame.state !== this.previous) {
       if (frame.state === 'swinging') this.thump(90, 0.12, 0.5);

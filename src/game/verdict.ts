@@ -22,9 +22,14 @@ export function verdict(
   error: number | null,
 ): { title: string; detail: string } {
   if (result.outcome === 'hit') {
-    return { title: 'Hit!', detail: `Struck the wall ${result.hitHeight.toFixed(1)} m up.` };
+    const lost = Math.round(result.before * 100) - Math.round(result.after * 100);
+    const at = `Struck ${result.hitHeight.toFixed(1)} m up`;
+    if (lost < 1) return { title: 'Hit!', detail: `${at}. The wall is cracked but standing.` };
+    const title = lost >= 20 ? 'Devastating!' : lost >= 8 ? 'Solid hit!' : 'Hit!';
+    return { title, detail: `${at} and brought down ${lost}% of the wall.` };
   }
   const title = {
+    skip: 'Skipped into the wall',
     short: `Short by ${result.missedBy.toFixed(0)} m`,
     long: `Long by ${result.missedBy.toFixed(0)} m`,
     backward: 'Wrong way',

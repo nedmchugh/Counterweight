@@ -4,6 +4,7 @@ import { GAME_NAME } from './config';
 import { Game } from './game/game';
 import { LEVELS } from './levels/data';
 import { levelProblems } from './levels/schema';
+import { initRubble } from './sim/castle';
 import { Scene } from './render/scene';
 import { Ui } from './ui/ui';
 
@@ -15,6 +16,7 @@ async function start(): Promise<void> {
   const problems = levelProblems(level);
   if (problems.length > 0) throw new Error(`Level ${level.id}: ${problems.join('; ')}`);
 
+  await initRubble();
   const game = new Game(level);
   const sound = new Sound();
   const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -30,6 +32,7 @@ async function start(): Promise<void> {
     finishIntro: () => game.finishIntro(),
     confirmLoadout: (t) => game.confirmLoadout(stampOf(t)),
     chooseStone: (mass) => game.chooseStone(mass),
+    retry: (t) => game.retry(stampOf(t)),
     resume: (t) => game.resume(stampOf(t)),
     toggleMute,
   });
@@ -40,7 +43,7 @@ async function start(): Promise<void> {
   }
 
   const inMenu = (): boolean =>
-    game.paused || ['title', 'levelIntro', 'loadout'].includes(game.state);
+    game.paused || ['title', 'levelIntro', 'loadout', 'levelWon', 'levelLost'].includes(game.state);
 
   window.addEventListener('keydown', (e) => {
     sound.unlock();
@@ -54,8 +57,9 @@ async function start(): Promise<void> {
       if (!e.repeat) game.press(stampOf(e.timeStamp));
     } else if (!e.repeat && e.code === 'KeyM') {
       toggleMute();
-    } else if (!e.repeat && e.code === 'KeyR' && game.state === 'shotResult') {
-      game.press(stampOf(e.timeStamp));
+    } else if (!e.repeat && e.code === 'KeyR' && !game.paused) {
+      if (game.state === 'shotResult') game.press(stampOf(e.timeStamp));
+      else game.retry(stampOf(e.timeStamp));
     } else if (!e.repeat && e.code === 'Escape') {
       if (game.paused) game.resume(stampOf(e.timeStamp));
       else if (!inMenu()) game.pause(stampOf(e.timeStamp));
@@ -104,6 +108,9 @@ async function start(): Promise<void> {
         simTime: game.frame(stepped ?? performance.now()).simTime,
         results: game.results.map((r) => ({ ...r, path: undefined })),
         window: game.goodWindow,
+        integrity: game.integrity,
+        shotsLeft: game.shotsLeft,
+        stars: game.score.stars,
         timeScale: game.level.timeScale,
       }),
     };

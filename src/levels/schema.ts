@@ -13,6 +13,11 @@ export interface Level {
     readonly w: number;
     readonly h: number;
   };
+  /** The wall is breached when its integrity falls to this share, 0 to 1. */
+  readonly target: number;
+  readonly shots: number;
+  /** Siege points that may be spent and still earn the third star. */
+  readonly budget: number;
   /** m/s; negative blows toward the player. */
   readonly wind: number;
   /** Simulation seconds per real second during the swing. */
@@ -39,6 +44,9 @@ export function levelProblems(level: Level): string[] {
     'terrain must run left to right',
   );
   need(castle.x > 0 && castle.w > 0 && castle.h > 0, 'castle must be ahead and have a size');
+  need(level.target > 0 && level.target < 1, 'target must be between 0 and 1');
+  need(Number.isInteger(level.shots) && level.shots > 0, 'shots must be a positive whole number');
+  need(level.budget > 0, 'budget must be above 0');
   need(Number.isFinite(level.wind), 'wind must be a number');
   need(level.timeScale > 0 && level.timeScale <= 1, 'timeScale must be above 0 and at most 1');
   need(level.machines.length > 0, 'no machine is allowed');

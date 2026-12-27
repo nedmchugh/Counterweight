@@ -92,6 +92,8 @@ describe.each(ALL)('%s with %i kg', (id, stone) => {
       expect(poseOf(spec, recoil.at(t)).tip.y).toBeGreaterThan(0);
     }
     const q = recoil.at(30);
+    // An hour on the result screen must not mean an hour of simulation.
+    expect(recoil.at(3600)).toEqual(recoil.at(40));
     expect(Math.abs(q.wTheta)).toBeLessThan(0.01);
     expect(Math.sin(q.theta)).toBeCloseTo(1, 2);
   });

@@ -7,6 +7,8 @@ export default defineConfig(({ mode }) => ({
   build: { outDir: mode === 'test' ? 'dist-test' : 'dist', chunkSizeWarningLimit: 900 },
   test: {
     include: ['tests/unit/**/*.test.ts'],
+    // Some tests play out whole sieges.
+    testTimeout: 20_000,
     coverage: {
       include: ['src/sim/**', 'src/game/**', 'src/narrator/**', 'src/levels/**'],
       thresholds: { lines: 90 },

@@ -13,6 +13,8 @@ export interface World {
   /** Ground line, left to right. Ends extend level to infinity. */
   readonly terrain: readonly Vec[];
   readonly boxes: readonly Box[];
+  /** Loose sides of whatever else the stone can hit, such as the blocks of a castle. */
+  readonly walls?: readonly Segment[];
   /** Horizontal wind, m/s. Negative blows from the castle toward the player. */
   readonly wind: number;
 }

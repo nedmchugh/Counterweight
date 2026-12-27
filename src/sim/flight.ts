@@ -61,27 +61,60 @@ interface Contact {
 class Obstacles {
   private readonly ground: Segment[];
   private readonly walls: Segment[];
+  private left = Infinity;
+  private right = -Infinity;
+  private top = -Infinity;
 
   constructor(
     world: World,
     private readonly radius: number,
   ) {
     this.ground = terrainSegments(world.terrain);
-    this.walls = world.boxes.flatMap(boxSegments);
+    this.walls = [...world.boxes.flatMap(boxSegments), ...(world.walls ?? [])];
+    for (const { a, b } of this.walls) {
+      this.left = Math.min(this.left, a.x, b.x);
+      this.right = Math.max(this.right, a.x, b.x);
+      this.top = Math.max(this.top, a.y, b.y);
+    }
   }
 
   first(p: Vec, q: Vec): Contact | null {
     let best: Contact | null = null;
     const test = (segments: Segment[], radius: number, surface: Surface): void => {
+      const r = radius;
+      const x0 = Math.min(p.x, q.x) - r;
+      const x1 = Math.max(p.x, q.x) + r;
+      const y0 = Math.min(p.y, q.y) - r;
+      const y1 = Math.max(p.y, q.y) + r;
       for (const s of segments) {
+        const { a, b } = s;
+        if ((a.x < x0 && b.x < x0) || (a.x > x1 && b.x > x1)) continue;
+        if ((a.y < y0 && b.y < y0) || (a.y > y1 && b.y > y1)) continue;
         const hit = sweepCircle(p, q, radius, s);
         if (hit && (!best || hit.t < best.t)) best = { ...hit, surface };
       }
     };
     test(this.ground, 0, 'ground');
-    test(this.walls, this.radius, 'castle');
+    // Most of a flight is nowhere near the castle, and there may be hundreds of sides to try.
+    const r = this.radius;
+    const near =
+      Math.max(p.x, q.x) + r >= this.left &&
+      Math.min(p.x, q.x) - r <= this.right &&
+      Math.min(p.y, q.y) - r <= this.top;
+    if (near) test(this.walls, r, 'castle');
     return best;
   }
+}
+
+const prepared = new WeakMap<World, Map<number, Obstacles>>();
+
+/** Worlds never change, so a sweep of hundreds of shots need only prepare each one once. */
+function obstaclesOf(world: World, radius: number): Obstacles {
+  const byRadius = prepared.get(world) ?? new Map<number, Obstacles>();
+  prepared.set(world, byRadius);
+  const found = byRadius.get(radius) ?? new Obstacles(world, radius);
+  byRadius.set(radius, found);
+  return found;
 }
 
 /** A sampled motion that can be read at any time, interpolating between fixed steps. */
@@ -131,7 +164,7 @@ export function simulateFlight(
     options.drag === false
       ? 0
       : (0.5 * AIR_DENSITY * DRAG_COEFFICIENT * Math.PI * radius * radius) / mass;
-  const obstacles = new Obstacles(world, radius);
+  const obstacles = obstaclesOf(world, radius);
   // Rounding can leave a stone from the trough a hair underground, where a sweep would miss it.
   const start = {
     x: position.x,
@@ -166,15 +199,21 @@ export function simulateFlight(
   throw new Error('The stone never came down');
 }
 
-/** After first contact: bounce, roll and stop. */
-export function simulateTumble(impact: Impact, mass: number, world: World): Path {
+export interface Tumble {
+  readonly path: Path;
+  /** Set if the stone skips or rolls into the castle, which ends the tumble there. */
+  readonly strike: Impact | null;
+}
+
+/** After touching the ground: bounce, roll, and stop or run into the castle. */
+export function simulateTumble(impact: Impact, mass: number, world: World): Tumble {
   const dt = SWING_DT;
   const radius = stoneRadius(mass);
-  const obstacles = new Obstacles(world, radius);
+  const obstacles = obstaclesOf(world, radius);
   const points: Vec[] = [impact.position];
-  const bounce = (v: Vec, n: Vec, surface: Surface): Vec => {
+  const bounce = (v: Vec, n: Vec): Vec => {
     const vn = v.x * n.x + v.y * n.y;
-    const e = surface === 'castle' ? TUMBLE.wallRestitution : TUMBLE.restitution;
+    const e = TUMBLE.restitution;
     const k = TUMBLE.tangentialKeep;
     return {
       x: (v.x - vn * n.x) * k - e * vn * n.x,
@@ -185,17 +224,27 @@ export function simulateTumble(impact: Impact, mass: number, world: World): Path
 
   // A stone let go in the trough is already rolling, so it keeps its speed.
   const sliding = Math.abs(impact.velocity.y) < 0.5 && impact.surface === 'ground';
-  let v = sliding ? impact.velocity : bounce(impact.velocity, impact.normal, impact.surface);
+  let v = sliding ? impact.velocity : bounce(impact.velocity, impact.normal);
   let p = nudge(impact.position, impact.normal);
   let rolling = sliding;
   const steps = TUMBLE.maxTime / dt;
+  const strikeAt = (from: Vec, to: Vec, velocity: Vec, hit: Contact, i: number): Tumble => {
+    const position = lerpVec(from, to, hit.t);
+    points.push(position);
+    const time = (i + hit.t) * dt;
+    return {
+      path: new Path(points, time, dt),
+      strike: { surface: 'castle', time, position, velocity, normal: hit.normal },
+    };
+  };
   for (let i = 0; i < steps; i++) {
     if (!rolling) {
       const next = stepBody({ p, v }, 0, 0, dt);
       const hit = obstacles.first(p, next.p);
+      if (hit?.surface === 'castle') return strikeAt(p, next.p, next.v, hit, i);
       if (hit) {
         p = nudge(lerpVec(p, next.p, hit.t), hit.normal);
-        v = bounce(next.v, hit.normal, hit.surface);
+        v = bounce(next.v, hit.normal);
         rolling =
           hit.surface === 'ground' && v.x * hit.normal.x + v.y * hit.normal.y < TUMBLE.rollBelow;
       } else {
@@ -212,14 +261,11 @@ export function simulateTumble(impact: Impact, mass: number, world: World): Path
       const x = p.x + vx * dt;
       const q = { x, y: groundHeight(world.terrain, x) + 1e-6 };
       const hit = obstacles.first(p, q);
-      if (hit?.surface === 'castle') {
-        v = { x: -vx * TUMBLE.wallRestitution, y: 0 };
-      } else {
-        p = q;
-        v = { x: vx, y: 0 };
-      }
+      if (hit?.surface === 'castle') return strikeAt(p, q, { x: vx, y: 0 }, hit, i);
+      p = q;
+      v = { x: vx, y: 0 };
     }
     points.push(p);
   }
-  return new Path(points, (points.length - 1) * dt, dt);
+  return { path: new Path(points, (points.length - 1) * dt, dt), strike: null };
 }

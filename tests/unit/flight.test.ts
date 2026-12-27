@@ -61,20 +61,26 @@ describe('flight', () => {
 describe('tumble', () => {
   it('bounces, rolls and stops above ground', () => {
     const f = simulateFlight(start, launch, 25, FLAT_WORLD);
-    const path = simulateTumble(f.impact, 25, FLAT_WORLD);
+    const { path, strike } = simulateTumble(f.impact, 25, FLAT_WORLD);
+    expect(strike).toBeNull();
     expect(path.duration).toBeLessThan(8);
     expect(path.points.every((p) => p.y >= 0)).toBe(true);
     expect(path.at(99).x).toBeGreaterThan(f.impact.position.x);
   });
 
-  it('never passes through the castle, bouncing or rolling', () => {
+  it('stops at the castle and reports the blow, bouncing or rolling', () => {
     const world = { ...FLAT_WORLD, boxes: [{ x: 20, y: 0, w: 5, h: 10 }] };
     for (const v of [
-      { x: 30, y: 5 },
+      { x: 15, y: 4 },
       { x: 25, y: 0 },
     ]) {
       const f = simulateFlight(start, v, 25, world);
-      expect(simulateTumble(f.impact, 25, world).points.every((p) => p.x < 20)).toBe(true);
+      expect(f.impact.surface).toBe('ground');
+      const { path, strike } = simulateTumble(f.impact, 25, world);
+      expect(path.points.every((p) => p.x < 20)).toBe(true);
+      expect(strike?.velocity.x).toBeGreaterThan(1);
+      expect(strike?.time).toBe(path.duration);
+      expect(path.at(99)).toEqual(strike?.position);
     }
   });
 });

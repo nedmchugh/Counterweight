@@ -1,5 +1,6 @@
 import { GAME_NAME } from '../config';
 import type { Frame, Game } from '../game/game';
+import { shotCost } from '../game/scoring';
 import { timingError, verdict } from '../game/verdict';
 
 export interface UiActions {
@@ -7,6 +8,7 @@ export interface UiActions {
   finishIntro(): void;
   confirmLoadout(stamp: number): void;
   chooseStone(mass: number): void;
+  retry(stamp: number): void;
   resume(stamp: number): void;
   toggleMute(): void;
 }
@@ -34,6 +36,7 @@ export class Ui {
   private readonly prompt = el('p', { className: 'prompt' });
   private readonly result = el('div', { className: 'result' });
   private readonly status = el('p', { className: 'status' });
+  private readonly wall = el('div', { className: 'wall' });
   private readonly picker = el('div', { className: 'picker' });
   private readonly mute = el('button', { className: 'mute', type: 'button' });
   private shown = '';
@@ -49,7 +52,15 @@ export class Ui {
       this.mute.blur();
     });
     this.setMuted(false);
-    host.append(this.status, this.mute, this.picker, this.result, this.prompt, this.panel);
+    host.append(
+      this.status,
+      this.wall,
+      this.mute,
+      this.picker,
+      this.result,
+      this.prompt,
+      this.panel,
+    );
   }
 
   setMuted(muted: boolean): void {
@@ -58,15 +69,18 @@ export class Ui {
   }
 
   update(frame: Frame): void {
+    this.showWall(frame);
     const key = `${frame.state}/${this.game.paused}/${frame.stoneMass}/${this.game.results.length}`;
     if (key === this.shown) return;
     this.shown = key;
-    const playing = !['title', 'levelIntro', 'loadout'].includes(frame.state);
+    const playing = !['title', 'levelIntro', 'loadout', 'levelWon', 'levelLost'].includes(
+      frame.state,
+    );
     const { level, results } = this.game;
 
     this.status.hidden = !playing;
     const shot = results.length + (frame.state === 'shotResult' ? 0 : 1);
-    this.status.textContent = `${level.name} · ${level.castle.x} m · Shot ${shot}`;
+    this.status.textContent = `${level.name} · ${level.castle.x} m · Shot ${shot} of ${level.shots}`;
 
     this.picker.hidden = frame.state !== 'ready' || this.game.paused;
     if (!this.picker.hidden) this.picker.replaceChildren(...this.stoneButtons(false));
@@ -74,7 +88,10 @@ export class Ui {
     const text: Partial<Record<Frame['state'], string>> = {
       ready: 'Space to drop the counterweight',
       swinging: 'Space to open the sling',
-      shotResult: 'Space to load another stone',
+      shotResult:
+        this.game.score.won || this.game.shotsLeft < 1
+          ? 'Space to continue'
+          : 'Space to load another stone',
     };
     this.prompt.textContent = this.game.paused ? '' : (text[frame.state] ?? '');
     this.prompt.hidden = this.prompt.textContent === '';
@@ -88,7 +105,12 @@ export class Ui {
     const { machine, stone } = this.game.loadout;
     return machine.stones.map((mass) => {
       const button = el('button', { type: 'button', className: 'stone' }, `${mass} kg`);
-      if (notes) button.append(el('small', {}, STONE_NOTES[mass] ?? ''));
+      if (notes) {
+        button.append(
+          el('small', {}, STONE_NOTES[mass] ?? ''),
+          el('small', {}, `${shotCost(machine.id, mass)} points a shot`),
+        );
+      }
       button.setAttribute('aria-pressed', String(mass === stone));
       button.dataset.stone = String(mass);
       button.addEventListener('click', () => {
@@ -103,8 +125,7 @@ export class Ui {
 
   private showResult(): void {
     const result = this.game.results.at(-1)!;
-    const window = this.game.goodWindow;
-    const error = timingError(result.release.time, window, this.game.level.timeScale);
+    const error = timingError(result.release.time, result.window, this.game.level.timeScale);
     const { title, detail } = verdict(result, error);
     const facts: [string, string][] = [
       ['Release angle', `${result.release.angleDeg.toFixed(0)}°`],
@@ -117,6 +138,58 @@ export class Ui {
       el('p', {}, detail),
       el('dl', {}, ...facts.map(([k, v]) => el('div', {}, el('dt', {}, k), el('dd', {}, v)))),
     );
+  }
+
+  /** The bar follows the wall as it falls, with a mark at the target. */
+  private showWall(frame: Frame): void {
+    const { level, integrity } = this.game;
+    const now = Math.round(integrity * 100);
+    const goal = Math.round(level.target * 100);
+    this.wall.hidden = ['title', 'levelIntro', 'loadout'].includes(frame.state);
+    const key = `${now}/${goal}`;
+    if (this.wall.dataset.key === key) return;
+    this.wall.dataset.key = key;
+    this.wall.setAttribute('role', 'meter');
+    this.wall.setAttribute('aria-label', `Wall integrity, breached at ${goal}%`);
+    this.wall.setAttribute('aria-valuemin', '0');
+    this.wall.setAttribute('aria-valuemax', '100');
+    this.wall.setAttribute('aria-valuenow', String(now));
+    const fill = el('div', { className: 'fill' });
+    fill.style.width = `${now}%`;
+    const mark = el('div', { className: 'mark' });
+    mark.style.left = `${goal}%`;
+    this.wall.replaceChildren(
+      el('span', {}, `Wall ${now}%`),
+      el('span', { className: 'goal' }, now <= goal ? 'Breached!' : `Breach at ${goal}%`),
+      el('div', { className: 'bar' }, fill, mark),
+    );
+  }
+
+  private ending(
+    primary: (label: string, act: (stamp: number) => void) => HTMLButtonElement,
+  ): (Node | string)[] {
+    const { score } = this.game;
+    const stars = el('p', { className: 'stars' });
+    stars.setAttribute('role', 'img');
+    stars.setAttribute('aria-label', `${score.stars} of 3 stars`);
+    stars.textContent = '★'.repeat(score.stars) + '☆'.repeat(3 - score.stars);
+    const rows = [...score.parts, { label: 'Total', points: score.total }].map(
+      ({ label, points }) => el('div', {}, el('dt', {}, label), el('dd', {}, String(points))),
+    );
+    const next = !score.won
+      ? 'Aim low at a tower and the rest may follow.'
+      : score.stars === 1
+        ? 'Win with a shot to spare for a second star.'
+        : score.stars === 2
+          ? `You spent ${score.spent} points. Stay within ${score.budget} for the third star.`
+          : 'A model siege.';
+    return [
+      el('h2', {}, score.won ? 'The wall is breached' : 'The wall still stands'),
+      ...(score.won ? [stars] : []),
+      el('p', {}, next),
+      el('dl', { className: 'score' }, ...rows),
+      primary(score.won ? 'Play again' : 'Try again', (t) => this.actions.retry(t)),
+    ];
   }
 
   private showPanel(frame: Frame): void {
@@ -143,10 +216,17 @@ export class Ui {
     } else if (frame.state === 'loadout') {
       content = [
         el('h2', {}, 'Choose a stone'),
-        el('p', {}, `${this.game.loadout.machine.name} trebuchet`),
+        el(
+          'p',
+          {},
+          `${this.game.loadout.machine.name} trebuchet. ${this.game.level.shots} shots, ` +
+            `and a siege budget of ${this.game.level.budget} points.`,
+        ),
         el('div', { className: 'stones' }, ...this.stoneButtons(true)),
         primary('To the field', (t) => this.actions.confirmLoadout(t)),
       ];
+    } else if (frame.state === 'levelWon' || frame.state === 'levelLost') {
+      content = this.ending(primary);
     }
     this.panel.hidden = content.length === 0;
     this.panel.replaceChildren(...content);

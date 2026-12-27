@@ -15,11 +15,13 @@ export const AIR_DENSITY = 1.225;
 export const RECOIL_ARM_DAMPING = 0.8;
 export const RECOIL_WEIGHT_DAMPING = 1.4;
 
+/** By now the empty machine is at rest, s. Later times need no further simulation. */
+export const RECOIL_REST_TIME = 40;
+
 /** What a stone does once it has touched something. Cosmetic: scoring uses the first contact. */
 export const TUMBLE = {
   restitution: 0.28,
   tangentialKeep: 0.72,
-  wallRestitution: 0.18,
   /** Below this rebound speed (m/s) a stone rolls instead of bouncing. */
   rollBelow: 1.2,
   /** Rolling resistance, as a fraction of g. */

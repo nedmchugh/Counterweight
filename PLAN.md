@@ -5,7 +5,7 @@ after milestone 2** to check the feel before the rest is built.
 
 - [x] 1. Physics core: machines, swing, recoil, flight, collision, unit tests, CI
 - [x] 2. Playable shot: state machine, shot clock, plain renderer, level 1 with a solid target
-- [ ] 3. Destruction: Rapier castle, damage, win and lose
+- [x] 3. Destruction: Rapier castle, damage, win and lose
 - [ ] 4. All levels: terrain, wind, obstacles, loadouts, budget, `npm run solve`
 - [ ] 5. Narrator: classifier, script, presentation
 - [ ] 6. Art and sound

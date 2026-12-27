@@ -11,6 +11,9 @@ interface Hook {
     results: { outcome: string; automatic: boolean; distance: number; release: { time: number } }[];
     window: { from: number; to: number } | null;
     timeScale: number;
+    integrity: number;
+    shotsLeft: number;
+    stars: number;
   };
 }
 declare global {
@@ -80,9 +83,10 @@ async function middle(page: Page): Promise<number> {
 test('title to result with two Space presses, and a good release hits', async ({ page }) => {
   await toReady(page);
   await shoot(page, await middle(page));
-  await expect(page.getByRole('status')).toContainText('Hit!');
+  await expect(page.getByRole('status')).toContainText('Struck');
   await expect(page.getByRole('status')).toContainText('Release angle');
   expect((await read(page)).results[0]!.outcome).toBe('hit');
+  expect((await read(page)).integrity).toBeLessThan(1);
 });
 
 test('early goes the wrong way, late falls short', async ({ page }) => {
@@ -91,9 +95,38 @@ test('early goes the wrong way, late falls short', async ({ page }) => {
   await expect(page.getByRole('status')).toContainText('too early');
   await page.keyboard.press('Space');
   await step(page, 1000);
-  await shoot(page, (await middle(page)) + 0.07);
+  await shoot(page, (await middle(page)) + 0.12);
   await expect(page.getByRole('status')).toContainText('too late');
   expect((await read(page)).results.map((r) => r.outcome)).toEqual(['backward', 'short']);
+});
+
+test('good shots breach the wall, and the level can be played again', async ({ page }) => {
+  await toReady(page);
+  while ((await state(page)) === 'ready') {
+    await shoot(page, await middle(page));
+    await page.keyboard.press('Space');
+    await step(page, 1000);
+  }
+  expect(await read(page)).toMatchObject({ state: 'levelWon', stars: 3 });
+  await expect(page.getByRole('heading', { name: 'The wall is breached' })).toBeVisible();
+  await expect(page.getByRole('img', { name: '3 of 3 stars' })).toBeVisible();
+  await page.keyboard.press('Space');
+  await step(page, 100);
+  expect(await read(page)).toMatchObject({ state: 'ready', integrity: 1, shotsLeft: 5 });
+});
+
+test('running out of shots offers a retry', async ({ page }) => {
+  await toReady(page);
+  while ((await state(page)) === 'ready') {
+    await shoot(page, 0.2);
+    await page.keyboard.press('Space');
+    await step(page, 1000);
+  }
+  expect(await state(page)).toBe('levelLost');
+  await expect(page.getByRole('button', { name: 'Try again' })).toBeFocused();
+  await page.keyboard.press('r');
+  await step(page, 20);
+  expect(await read(page)).toMatchObject({ state: 'ready', shotsLeft: 5 });
 });
 
 test('never pressing again still resolves', async ({ page }) => {

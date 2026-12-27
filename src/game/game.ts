@@ -1,5 +1,14 @@
 import type { Level } from '../levels/schema';
-import { type Flight, type Path, simulateFlight, simulateTumble } from '../sim/flight';
+import { type BlockView, Castle, type ChunkView } from '../sim/castle';
+import {
+  type Flight,
+  type Impact,
+  type Path,
+  type Tumble,
+  simulateFlight,
+  simulateTumble,
+} from '../sim/flight';
+import { MASONRY } from '../sim/masonry';
 import { MACHINES, type MachineId, type MachineSpec } from '../sim/machines';
 import { Recoil, Swing, type Release, type SwingState, poseOf, startState } from '../sim/trebuchet';
 import type { Vec } from '../sim/vec';
@@ -7,9 +16,11 @@ import { type HitWindow, findHitWindow } from '../sim/window';
 import type { World } from '../sim/world';
 import { PausableTime, ShotClock } from './clock';
 import { FEEL } from './feel';
+import { type Score, scoreLevel } from './scoring';
 import { type State, StateMachine } from './state';
 
-export type Outcome = 'hit' | 'short' | 'long' | 'backward' | 'groundRoll';
+/** A `skip` touches the ground first and then runs into the wall. */
+export type Outcome = 'hit' | 'skip' | 'short' | 'long' | 'backward' | 'groundRoll';
 
 export interface ShotResult {
   readonly number: number;
@@ -28,16 +39,26 @@ export interface ShotResult {
   /** Height of the hit above the castle's base, m. */
   readonly hitHeight: number;
   readonly path: Path;
+  /** Standing share of the wall before and after, 1 to 0. */
+  readonly before: number;
+  readonly after: number;
+  /** Release times that would have hit the wall as it stood. */
+  readonly window: HitWindow | null;
 }
 
 interface Shot {
+  readonly window: HitWindow | null;
+  readonly before: number;
+  struck: boolean;
+  /** Fixed steps of falling masonry already taken. */
+  rubbleSteps: number;
   readonly swing: Swing;
   readonly clock: ShotClock;
   release?: Release;
   automatic: boolean;
   recoil?: Recoil;
   flight?: Flight;
-  tumble?: Path;
+  tumble?: Tumble;
 }
 
 /** What the renderer needs for one frame. */
@@ -56,11 +77,27 @@ export interface Frame {
   readonly swingTrail: readonly Vec[];
   /** The arc flown so far this shot. */
   readonly arc: readonly Vec[];
+  readonly blocks: readonly BlockView[];
+  readonly chunks: readonly ChunkView[];
+  /** True while masonry is still falling. */
+  readonly collapsing: boolean;
 }
+
+/** The most rubble steps in one frame, so a hitch is caught up gradually and not all at once. */
+const MAX_RUBBLE_STEPS = 16;
 
 /** How far back the sling's motion trail reaches, simulation seconds. */
 const TRAIL_TIME = 0.22;
 const TRAIL_POINTS = 24;
+
+/** When and how the stone reaches the castle, timed from the release, or null if it never does. */
+function strikeOf(shot: Shot): Impact | null {
+  if (!shot.flight || !shot.tumble) return null;
+  const { impact } = shot.flight;
+  if (impact.surface === 'castle') return impact;
+  const { strike } = shot.tumble;
+  return strike && { ...strike, time: impact.time + strike.time };
+}
 
 export class Game {
   private readonly machine = new StateMachine();
@@ -72,18 +109,57 @@ export class Game {
   private resultSince = -Infinity;
   private impactSince = -Infinity;
   private windowCache: { key: string; window: HitWindow | null } | null = null;
-  readonly results: ShotResult[] = [];
-  readonly world: World;
+  results: ShotResult[] = [];
+  private castle: Castle;
+  private world: World;
 
   constructor(readonly level: Level) {
-    const { castle } = level;
-    this.world = {
-      terrain: level.terrain,
-      wind: level.wind,
-      boxes: [{ x: castle.x, y: castle.y, w: castle.w, h: castle.h }],
-    };
+    this.castle = this.buildCastle();
+    this.world = this.survey();
     this.spec = MACHINES[level.machines[0]!];
     this.stone = level.defaultStone;
+  }
+
+  private buildCastle(): Castle {
+    return new Castle(this.level.castle, this.level.terrain, this.level.id);
+  }
+
+  /** The world as the next stone will find it. */
+  private survey(): World {
+    const { terrain, wind } = this.level;
+    this.windowCache = null;
+    return { terrain, wind, boxes: [], walls: this.castle.walls() };
+  }
+
+  get integrity(): number {
+    return this.castle.integrity;
+  }
+
+  get shotsLeft(): number {
+    return this.level.shots - this.results.length;
+  }
+
+  get score(): Score {
+    return scoreLevel(this.level, this.integrity, this.results);
+  }
+
+  /** Straight back to the machine, with the castle rebuilt. */
+  retry(stamp: number): void {
+    const now = this.time.read(stamp);
+    if (this.state !== 'levelWon' && this.state !== 'levelLost') return;
+    if (now - this.resultSince < FEEL.pressGuard * 1000) return;
+    this.machine.to('ready');
+    this.castle.free();
+    this.castle = this.buildCastle();
+    this.results = [];
+    this.reload(now);
+  }
+
+  private reload(now: number): void {
+    this.shot = null;
+    this.castle.clearStone();
+    this.world = this.survey();
+    this.readySince = now;
   }
 
   get state(): State {
@@ -108,7 +184,7 @@ export class Game {
 
   confirmLoadout(stamp: number): void {
     this.machine.to('ready');
-    this.readySince = this.time.read(stamp);
+    this.reload(this.time.read(stamp));
   }
 
   chooseStone(mass: number): boolean {
@@ -137,6 +213,10 @@ export class Game {
         swing: new Swing(this.spec, this.stone),
         clock: new ShotClock(now, this.level.timeScale),
         automatic: false,
+        window: this.goodWindow,
+        before: this.integrity,
+        struck: false,
+        rubbleSteps: 0,
       };
       this.machine.to('swinging');
     } else if (this.state === 'swinging') {
@@ -145,9 +225,15 @@ export class Game {
       const late = clock.simTime(now) >= swing.autoReleaseTime;
       this.open(late ? clock.realTimeOf(swing.autoReleaseTime) : now, late);
     } else if (this.state === 'shotResult' && now - this.resultSince >= guard) {
-      this.shot = null;
-      this.readySince = now;
-      this.machine.to('ready');
+      this.resultSince = now;
+      if (this.score.won) {
+        this.machine.to('levelWon');
+      } else if (this.shotsLeft < 1) {
+        this.machine.to('levelLost');
+      } else {
+        this.machine.to('ready');
+        this.reload(now);
+      }
     }
   }
 
@@ -177,10 +263,15 @@ export class Game {
         this.machine.to('impact');
         this.impactSince = now;
       }
+      const strike = strikeOf(shot);
+      if (strike && this.state === 'impact') this.crumble(shot, strike, sinceRelease);
       if (this.state === 'impact') {
         const watched = (now - this.impactSince) / 1000;
-        const settled = Math.max(FEEL.minImpactTime, shot.tumble.duration);
-        if (watched >= Math.min(settled, FEEL.maxImpactTime)) {
+        const settled = Math.max(FEEL.minImpactTime, shot.tumble.path.duration);
+        const done = strike
+          ? shot.struck && !this.castle.collapsing && watched >= FEEL.minImpactTime
+          : watched >= Math.min(settled, FEEL.maxImpactTime);
+        if (done) {
           this.results.push(this.describe(shot as Required<Shot>));
           this.machine.to('shotResult');
           this.resultSince = now;
@@ -190,8 +281,42 @@ export class Game {
     return this.snapshot(now);
   }
 
+  /**
+   * Bring the falling masonry up to date. The number of steps already taken, and never the frame
+   * rate, decides what happens in each one.
+   */
+  private crumble(shot: Shot, strike: Impact, sinceRelease: number): void {
+    const since = sinceRelease - strike.time;
+    if (since < 0) return;
+    if (!shot.struck) {
+      this.castle.strike(strike, this.stone);
+      shot.struck = true;
+    }
+    const due = Math.floor(since / MASONRY.dt);
+    for (let i = 0; i < MAX_RUBBLE_STEPS && shot.rubbleSteps < due; i++) {
+      if (!this.castle.collapsing) break;
+      this.castle.step();
+      shot.rubbleSteps++;
+    }
+  }
+
   private snapshot(now: number): Frame {
-    const base = { state: this.state, machine: this.spec, stoneMass: this.stone };
+    // Between two steps of falling masonry, show the moment in between.
+    let part = 1;
+    const falling = this.castle.collapsing;
+    if (falling && this.shot?.release) {
+      const strike = strikeOf(this.shot);
+      const since = this.shot.clock.simTime(now) - this.shot.release.time - (strike?.time ?? 0);
+      part = Math.min(Math.max(since / MASONRY.dt - this.shot.rubbleSteps, 0), 1);
+    }
+    const base = {
+      state: this.state,
+      machine: this.spec,
+      stoneMass: this.stone,
+      blocks: this.castle.blockViews(part),
+      chunks: this.castle.chunkViews(part),
+      collapsing: falling,
+    };
     const shot = this.shot;
     const still = { freeStone: null, swingSpeed: 0, swingTrail: [], arc: [] };
     if (!shot) return { ...base, ...still, swing: startState(this.spec), simTime: 0 };
@@ -209,7 +334,9 @@ export class Game {
     return {
       ...base,
       swing: shot.recoil.at(since),
-      freeStone: since < impact.time ? path.at(since) : shot.tumble.at(since - impact.time),
+      freeStone:
+        (shot.struck ? this.castle.stoneAt(part) : null) ??
+        (since < impact.time ? path.at(since) : shot.tumble.path.at(since - impact.time)),
       simTime,
       swingSpeed: 0,
       swingTrail: [],
@@ -223,11 +350,16 @@ export class Game {
     const x = impact.position.x;
     let outcome: Outcome;
     if (impact.surface === 'castle') outcome = 'hit';
+    else if (shot.tumble.strike) outcome = 'skip';
     else if (shot.release.beforeLiftOff) outcome = 'groundRoll';
     else if (x < 0) outcome = 'backward';
     else outcome = x < castle.x ? 'short' : 'long';
     const missedBy =
-      outcome === 'hit' ? 0 : outcome === 'long' ? x - (castle.x + castle.w) : castle.x - x;
+      outcome === 'hit' || outcome === 'skip'
+        ? 0
+        : outcome === 'long'
+          ? x - (castle.x + castle.w)
+          : castle.x - x;
     return {
       number: this.results.length + 1,
       machine: this.spec.id,
@@ -240,10 +372,13 @@ export class Game {
       missedBy,
       hitHeight: outcome === 'hit' ? impact.position.y - castle.y : 0,
       path,
+      before: shot.before,
+      after: this.integrity,
+      window: shot.window,
     };
   }
 
-  /** The flight in progress or just finished, for sounds and effects. */
+  /** The first contact of this shot, for sounds and effects. */
   get impact(): Flight['impact'] | null {
     return this.shot?.flight?.impact ?? null;
   }

@@ -3,6 +3,7 @@ import {
   AUTO_RELEASE_TIME,
   G,
   RECOIL_ARM_DAMPING,
+  RECOIL_REST_TIME,
   RECOIL_WEIGHT_DAMPING,
   SWING_DT,
 } from './constants';
@@ -295,12 +296,13 @@ export class Recoil {
   }
 
   at(time: number): SwingState {
-    const i = Math.floor(Math.max(time, 0) / SWING_DT);
+    const t = Math.min(Math.max(time, 0), RECOIL_REST_TIME);
+    const i = Math.floor(t / SWING_DT);
     while (this.states.length <= i) {
       this.states.push(rk4(this.spec, 0, this.states.at(-1)!, SWING_DT, 'empty'));
     }
     const q = this.states[i]!;
-    const rest = Math.max(time, 0) - i * SWING_DT;
+    const rest = t - i * SWING_DT;
     return rest <= 1e-12 ? q : rk4(this.spec, 0, q, rest, 'empty');
   }
 }

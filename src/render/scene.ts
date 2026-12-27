@@ -1,6 +1,7 @@
 import { Application, Graphics, Text } from 'pixi.js';
 import type { Frame, Game } from '../game/game';
 import { stoneRadius } from '../sim/machines';
+import type { Material } from '../sim/masonry';
 import { poseOf, stoneVelocity } from '../sim/trebuchet';
 import type { Vec } from '../sim/vec';
 import { groundHeight } from '../sim/world';
@@ -21,9 +22,8 @@ const C = {
   iron: 0x3a3c42,
   rope: 0x5b4128,
   stone: 0x5d5a57,
-  wall: 0xa39a8c,
+  mortar: 0x6f675b,
   wallDark: 0x82796c,
-  gate: 0x4a3826,
   ink: 0x2b2118,
   glow: 0xffb21f,
   ghost: 0xffffff,
@@ -32,6 +32,24 @@ const C = {
 
 /** The turf is drawn this far below the line the stone's centre rides on, m. */
 const TURF = 0.16;
+
+const FACE: Readonly<Record<Material, number>> = {
+  timber: 0x8a6239,
+  rubble: 0x978c7c,
+  dressed: 0xb0a797,
+  iron: 0x54402c,
+};
+
+/** Maps a point on a turned block to screen coordinates. */
+function turned(
+  b: { x: number; y: number; angle: number },
+  X: (x: number) => number,
+  Y: (y: number) => number,
+): (x: number, y: number) => [number, number] {
+  const c = Math.cos(b.angle);
+  const s = Math.sin(b.angle);
+  return (x, y) => [X(b.x + c * x - s * y), Y(b.y + s * x + c * y)];
+}
 
 interface Puff {
   x: number;
@@ -59,6 +77,7 @@ export class Scene {
   private puffs: Puff[] = [];
   private shake = 0;
   private previous: Frame['state'] = 'title';
+  private chunkCount = 0;
   private stretch: { key: string; points: Vec[] } = { key: '', points: [] };
 
   constructor(
@@ -109,19 +128,26 @@ export class Scene {
     const X = (x: number): number => w / 2 + (x - v.x) * v.scale;
     const Y = (y: number): number => h / 2 - (y - v.y) * v.scale;
 
+    this.agePuffs(dt);
+    // A stepped clock passes through many frames that nobody will see.
+    if (!present) return;
+
     this.drawBackdrop(v, w, h, Y);
     const g = this.world.clear();
     this.drawGround(g, X, Y, w, h);
-    this.drawCastle(g, X, Y, v.scale);
+    this.drawCastle(g, frame, X, Y, v.scale);
     this.drawGhost(g, frame, X, Y);
     this.drawGlow(g, frame, X, Y, v.scale);
     this.drawMachine(g, frame, X, Y, v.scale, dt);
-    this.drawPuffs(g, X, Y, v.scale, dt);
+    this.drawPuffs(g, X, Y, v.scale);
     this.drawInset(frame, w);
-    if (present) this.app.render();
+    this.app.render();
   }
 
   private react(frame: Frame): void {
+    // Each block that bursts leaves a cloud where it was.
+    for (const c of frame.chunks.slice(this.chunkCount)) this.puff(c.x, c.y, 0.4, 0.5, 0.45);
+    this.chunkCount = frame.chunks.length;
     if (frame.state === this.previous) return;
     if (frame.state === 'ready') this.rope = null;
     if (frame.state === 'inFlight') {
@@ -138,18 +164,21 @@ export class Scene {
       for (let i = 0; i < count; i++) {
         const spread = (i / count) * Math.PI;
         const push = 1 + Math.random() * speed * 0.16;
-        this.puffs.push({
-          x: impact.position.x,
-          y: impact.position.y,
-          vx: impact.normal.x * push + Math.cos(spread) * push * 0.7,
-          vy: Math.sin(spread) * push * 0.8 + 0.6,
-          age: 0,
-          life: 0.7 + Math.random() * 0.9,
-          size: 0.25 + Math.random() * 0.55,
-        });
+        this.puff(
+          impact.position.x,
+          impact.position.y,
+          impact.normal.x * push + Math.cos(spread) * push * 0.7,
+          Math.sin(spread) * push * 0.8 + 0.6,
+          0.25,
+        );
       }
     }
     this.previous = frame.state;
+  }
+
+  private puff(x: number, y: number, vx: number, vy: number, size: number): void {
+    const life = 0.7 + Math.random() * 0.9;
+    this.puffs.push({ x, y, vx, vy, age: 0, life, size: size + Math.random() * 0.55 });
   }
 
   private drawBackdrop(v: View, w: number, h: number, Y: (y: number) => number): void {
@@ -204,32 +233,56 @@ export class Scene {
 
   private drawCastle(
     g: Graphics,
+    frame: Frame,
     X: (x: number) => number,
     Y: (y: number) => number,
     s: number,
   ): void {
-    const { x, y, w, h } = this.game.level.castle;
-    const block = (bx: number, by: number, bw: number, bh: number, color: number): void => {
-      g.rect(X(bx), Y(by + bh), bw * s, bh * s).fill(color);
-    };
-    const base = y - TURF;
-    block(x, base, w, h + TURF, C.wall);
-    for (let row = 0; row < h; row += 2) {
-      block(x, y + row, w, 0.07, C.wallDark);
-      for (let col = (row / 2) % 2 === 0 ? 1.5 : 3; col < w; col += 3) {
-        block(x + col, y + row, 0.07, Math.min(2, h - row), C.wallDark);
+    // Blocks rest on the simulated ground line, so a footing hides the gap down to the turf.
+    const { castle } = this.game.level;
+    g.rect(X(castle.x - 0.4), Y(castle.y), (castle.w + 0.8) * s, TURF * s + 1).fill(C.mortar);
+
+    for (const b of frame.blocks) {
+      const at = turned(b, X, Y);
+      const w = b.w / 2;
+      const h = b.h / 2;
+      g.poly([...at(-w, -h), ...at(w, -h), ...at(w, h), ...at(-w, h)])
+        .fill(FACE[b.material])
+        .stroke({ width: Math.max(0.07 * s, 1), color: C.mortar, alignment: 1 });
+      if (b.material === 'iron') {
+        for (const y of [-0.5, 0.5]) {
+          g.poly([...at(-w, y * h), ...at(w, y * h)], false).stroke({
+            width: 0.14 * s,
+            color: C.iron,
+          });
+        }
+      }
+      // Cracks spread as the block weakens. Their shape comes from its size, so they never flicker.
+      const cracks = b.damage < 0.04 ? 0 : 1 + Math.floor(b.damage * 4);
+      for (let i = 0; i < cracks; i++) {
+        const a = i * 2.4 + b.w * 1.7;
+        const far = 0.55 + 0.4 * b.damage;
+        g.poly(
+          [
+            ...at(0.15 * w * Math.cos(a), 0.15 * h * Math.sin(a)),
+            ...at(far * 0.55 * w * Math.cos(a + 0.35), far * 0.55 * h * Math.sin(a + 0.35)),
+            ...at(far * w * Math.cos(a), far * h * Math.sin(a)),
+          ],
+          false,
+        ).stroke({ width: Math.max(0.05 * s, 1.2), color: C.ink, alpha: 0.75 });
       }
     }
-    // Battlements are cut out of the top so the picture stays inside the box the stone can hit.
-    for (let m = 1.5; m < w - 1; m += 3) block(x + m, y + h - 1.1, 1.5, 1.12, C.wallDark);
-    block(x + w / 2 - 2, base, 4, 5, C.gate);
-    const pole = x + w / 2;
-    g.moveTo(X(pole), Y(y + h))
-      .lineTo(X(pole), Y(y + h + 4))
-      .stroke({ width: 3, color: C.ink });
-    g.poly([X(pole), Y(y + h + 4), X(pole - 2.6), Y(y + h + 3.3), X(pole), Y(y + h + 2.6)]).fill(
-      0x9d3b2f,
-    );
+    for (const c of frame.chunks) {
+      const at = turned(c, X, Y);
+      const w = c.w / 2;
+      const h = c.h / 2;
+      g.poly([...at(-w, -h), ...at(w, -h * 0.7), ...at(w * 0.8, h), ...at(-w * 0.7, h * 0.8)]).fill(
+        {
+          color: FACE[c.material],
+          alpha: Math.min(1, c.fade * 2.5),
+        },
+      );
+    }
   }
 
   private drawGhost(
@@ -270,7 +323,7 @@ export class Scene {
   ): void {
     if (!this.game.level.timingGlow) return;
     if (frame.state !== 'ready' && frame.state !== 'swinging') return;
-    const key = `${frame.machine.id}/${frame.stoneMass}`;
+    const key = `${frame.machine.id}/${frame.stoneMass}/${this.game.results.length}/${frame.blocks.length}`;
     if (this.stretch.key !== key) this.stretch = { key, points: this.game.goodStretch() };
     const line = this.stretch.points.flatMap((p) => [X(p.x), Y(p.y)]);
     if (line.length === 0) return;
@@ -369,19 +422,23 @@ export class Scene {
     g.circle(X(p.x) - r * 0.3, Y(p.y) - r * 0.3, r * 0.35).fill({ color: 0xffffff, alpha: 0.25 });
   }
 
-  private drawPuffs(
-    g: Graphics,
-    X: (x: number) => number,
-    Y: (y: number) => number,
-    s: number,
-    dt: number,
-  ): void {
+  private agePuffs(dt: number): void {
     this.puffs = this.puffs.filter((p) => (p.age += dt) < p.life);
     for (const p of this.puffs) {
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.vx *= Math.exp(-dt * 2.2);
       p.vy = p.vy * Math.exp(-dt * 2.2) - 0.8 * dt;
+    }
+  }
+
+  private drawPuffs(
+    g: Graphics,
+    X: (x: number) => number,
+    Y: (y: number) => number,
+    s: number,
+  ): void {
+    for (const p of this.puffs) {
       const f = p.age / p.life;
       g.circle(X(p.x), Y(p.y), p.size * (1 + f * 1.8) * s).fill({
         color: C.dust,
@@ -415,7 +472,12 @@ export class Scene {
         .lineTo(X(x + 2), Y(groundHeight(terrain, x + 2)))
         .stroke({ width: 2, color: C.grass });
     }
-    g.rect(X(castle.x), Y(castle.y + castle.h), castle.w * s, castle.h * s).fill(C.wallDark);
+    for (const b of frame.blocks) {
+      const at = turned(b, X, Y);
+      const w = b.w / 2;
+      const h = b.h / 2;
+      g.poly([...at(-w, -h), ...at(w, -h), ...at(w, h), ...at(-w, h)]).fill(C.wallDark);
+    }
     const { H, L2 } = frame.machine;
     g.poly([X(-H * 0.7), Y(0), X(0), Y(H + L2 * 0.4), X(H * 0.7), Y(0)]).fill(C.timberDark);
     const ghost = this.game.results.at(-1)?.path.points ?? [];
