@@ -92,6 +92,12 @@ export class Path {
     private readonly dt: number,
   ) {}
 
+  /** The path travelled so far, ending at the present position. */
+  upTo(time: number): Vec[] {
+    if (time <= 0) return [];
+    return [...this.points.slice(0, Math.floor(time / this.dt) + 1), this.at(time)];
+  }
+
   at(time: number): Vec {
     const last = this.points.length - 1;
     const f = Math.min(Math.max(time, 0), this.duration) / this.dt;
