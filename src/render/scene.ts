@@ -129,6 +129,7 @@ export class Scene {
     const Y = (y: number): number => h / 2 - (y - v.y) * v.scale;
 
     this.agePuffs(dt);
+    this.rope?.update(poseOf(frame.machine, frame.swing).tip, dt);
     // A stepped clock passes through many frames that nobody will see.
     if (!present) return;
 
@@ -138,7 +139,7 @@ export class Scene {
     this.drawCastle(g, frame, X, Y, v.scale);
     this.drawGhost(g, frame, X, Y);
     this.drawGlow(g, frame, X, Y, v.scale);
-    this.drawMachine(g, frame, X, Y, v.scale, dt);
+    this.drawMachine(g, frame, X, Y, v.scale);
     this.drawPuffs(g, X, Y, v.scale);
     this.drawInset(frame, w);
     this.app.render();
@@ -348,7 +349,6 @@ export class Scene {
     X: (x: number) => number,
     Y: (y: number) => number,
     s: number,
-    dt: number,
   ): void {
     const spec = frame.machine;
     const pose = poseOf(spec, frame.swing);
@@ -407,7 +407,7 @@ export class Scene {
 
     const thick = Math.max(2.5, 0.06 * size * s);
     if (frame.freeStone && this.rope) {
-      const line = this.rope.update(pose.tip, dt).flatMap((p) => [X(p.x), Y(p.y)]);
+      const line = this.rope.update(pose.tip, 0).flatMap((p) => [X(p.x), Y(p.y)]);
       g.poly(line, false).stroke({ width: thick, color: C.rope });
     } else {
       g.moveTo(X(pose.tip.x), Y(pose.tip.y))
