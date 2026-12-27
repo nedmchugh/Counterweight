@@ -4,7 +4,8 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig(({ mode }) => ({
   base: './',
   define: { __TEST_HOOK__: JSON.stringify(mode === 'test') },
-  build: { outDir: mode === 'test' ? 'dist-test' : 'dist', chunkSizeWarningLimit: 900 },
+  // Most of the main chunk is Rapier, which carries its WebAssembly inside.
+  build: { outDir: mode === 'test' ? 'dist-test' : 'dist', chunkSizeWarningLimit: 4000 },
   test: {
     include: ['tests/unit/**/*.test.ts'],
     // Some tests play out whole sieges.
