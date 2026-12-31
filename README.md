@@ -3,7 +3,17 @@
 A trebuchet siege game for the browser. Drop the counterweight, let the arm swing, and open the sling
 at the right moment. Ten castles, three machines, five stones and one unimpressed siege master.
 
-![A stone strikes the castle of Windy Coast](docs/screenshot.png)
+## Play now
+
+**[Play Counterweight in your browser](https://nedmchugh.github.io/Counterweight/)**
+
+[![A stone strikes the castle of Windy Coast](docs/screenshot.png)](https://nedmchugh.github.io/Counterweight/)
+
+1. Open <https://nedmchugh.github.io/Counterweight/> on a computer, phone or tablet. There is nothing to install.
+2. Choose **Begin the siege**.
+3. Press **Space**, click or tap to drop the counterweight, and again to open the sling.
+
+## About
 
 The swing, the flight and the falling masonry are all simulated. Nothing nudges the stone: if it
 lands on the tower, that is where you threw it.
@@ -32,7 +42,7 @@ slower swings and a glow on the good part of every swing.
 
 ## Setup
 
-Needs [Node.js](https://nodejs.org) 22.12 or later.
+To run the game from its source instead, you need [Node.js](https://nodejs.org) 22.12 or later.
 
 ```sh
 npm ci
