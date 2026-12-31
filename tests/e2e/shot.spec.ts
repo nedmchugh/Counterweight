@@ -253,6 +253,51 @@ test('pause, resume, mute, click to fire, and resize', async ({ page }) => {
   expect(await page.locator('canvas').evaluate((c) => c.clientWidth)).toBe(1024);
 });
 
+test.describe('on a touchscreen', () => {
+  for (const [held, width, height] of [
+    ['upright', 390, 740],
+    ['sideways', 740, 340],
+  ] as const) {
+    test.describe(held, () => {
+      test.use({ hasTouch: true, viewport: { width, height } });
+
+      test('taps alone play a shot, and the buttons stay clear', async ({ page }) => {
+        await open(page);
+        for (const name of ['Begin the siege', 'Continue', 'To the field']) {
+          await page.getByRole('button', { name }).tap();
+          await step(page, 20);
+        }
+        await step(page, 1000);
+        // A tap fails if anything else covers the button.
+        await page.locator('.picker [data-stone="25"]').tap();
+        await page.getByRole('button', { name: 'Pause' }).tap();
+        await step(page, 20);
+        expect(await read(page)).toMatchObject({ state: 'ready', paused: true });
+        await page.getByRole('button', { name: 'Resume' }).tap();
+        await step(page, 500);
+
+        const coarse = await page.evaluate(() => matchMedia('(pointer: coarse)').matches);
+        await expect(page.locator('.prompt')).toHaveText(
+          `${coarse ? 'Tap' : 'Space'} to drop the counterweight`,
+        );
+        const at = await middle(page);
+        await page.touchscreen.tap(width / 2, height / 2);
+        expect(await state(page)).toBe('swinging');
+        await step(page, (at / (await read(page)).timeScale) * 1000);
+        await page.touchscreen.tap(width / 2, height / 2);
+        expect(await state(page)).toBe('inFlight');
+        for (let i = 0; i < 40 && (await state(page)) !== 'shotResult'; i++) await step(page, 500);
+        expect((await read(page)).results[0]!.outcome).toBe('hit');
+        await step(page, 500);
+        // The cards let a tap through to the field.
+        await page.locator('.speech').tap({ force: true });
+        await step(page, 20);
+        expect(await state(page)).toBe('ready');
+      });
+    });
+  }
+});
+
 test('the real clock works too, by real key time stamps', async ({ page }) => {
   await page.goto('/');
   for (const name of ['Begin the siege', 'Continue', 'To the field']) {

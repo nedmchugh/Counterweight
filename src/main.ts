@@ -154,6 +154,8 @@ async function start(): Promise<void> {
     if (e.button === 0 && !inMenu()) game.press(stampOf(e.timeStamp));
   });
   window.addEventListener('pointerdown', () => sound.unlock());
+  // A finger going down does not count as permission to play sound. Lifting it does.
+  window.addEventListener('touchend', () => sound.unlock());
   window.addEventListener('blur', () => {
     if (!inMenu()) game.pause(now());
   });

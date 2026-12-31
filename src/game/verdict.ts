@@ -39,7 +39,7 @@ export function verdict(
     return { title, detail: 'This stone cannot reach the wall from here. Try another.' };
   }
   if (result.automatic) {
-    return { title, detail: 'The sling was never opened. Press Space again during the swing.' };
+    return { title, detail: 'The sling was never opened. Press again during the swing.' };
   }
   const by = `${Math.abs(error).toFixed(2)} s`;
   if (error < 0) return { title, detail: `Released ${by} too early. Hold on a little longer.` };

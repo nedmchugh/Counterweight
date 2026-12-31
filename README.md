@@ -15,12 +15,14 @@ lands on the tower, that is where you threw it.
 3. Press **Space** again to open the sling. Early throws go high or backward, late ones low and short.
 4. Bring the wall down to the mark before you run out of stones.
 
-| Key   | Does                                           |
-| ----- | ---------------------------------------------- |
-| Space | Trigger, release, and move on. So does a click |
-| R     | Start the level again                          |
-| Esc   | Pause, or go back                              |
-| M     | Mute                                           |
+| Key   | Does                                                    |
+| ----- | ------------------------------------------------------- |
+| Space | Trigger, release, and move on. So does a click or a tap |
+| R     | Start the level again                                   |
+| Esc   | Pause, or go back                                       |
+| M     | Mute                                                    |
+
+On a phone or tablet, tap anywhere on the field instead of pressing Space.
 
 Stars: one for the breach, one for a shot to spare, one for staying within budget. Winning the last
 level opens Endless Siege.

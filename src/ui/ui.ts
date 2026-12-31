@@ -47,6 +47,9 @@ const ALL_STONES = [10, 25, 50, 100, 200];
 const TYPING_SPEED = 48;
 const MENUS: readonly State[] = ['title', 'levelIntro', 'loadout', 'levelWon', 'levelLost'];
 
+/** Phones and tablets have no keys to name. A laptop with a touchscreen still does. */
+const fingers = window.matchMedia('(pointer: coarse)');
+
 export class Ui {
   private readonly panel = el('section', { className: 'panel' });
   private readonly prompt = el('p', { className: 'prompt' });
@@ -69,6 +72,7 @@ export class Ui {
   private sheetFrom: Sheet | null = null;
   private shown = '';
   private line = { text: '', since: 0 };
+  private readonly pause = el('button', { type: 'button', className: 'tool' });
   private keepFocus: string | null = null;
 
   constructor(
@@ -82,9 +86,8 @@ export class Ui {
       act.change({ muted: !this.save().settings.muted });
       this.mute.blur();
     });
-    const pause = el('button', { type: 'button', className: 'tool' }, 'Pause (Esc)');
-    pause.addEventListener('click', (e) => act.pause(e.timeStamp));
-    this.tools.append(pause, this.mute);
+    this.pause.addEventListener('click', (e) => act.pause(e.timeStamp));
+    this.tools.append(this.pause, this.mute);
     this.speech.append(svg(PORTRAIT, 'portrait'), this.typed);
     host.append(
       this.status,
@@ -143,13 +146,17 @@ export class Ui {
       results.length,
       save.settings,
       Object.keys(save.levels).length,
+      fingers.matches,
     ]);
     if (key === this.shown) return;
     this.shown = key;
     const playing = !MENUS.includes(frame.state);
     const { paused } = this.game;
 
-    this.mute.textContent = save.settings.muted ? 'Sound off (M)' : 'Sound on (M)';
+    const keyed = (label: string, key: string): string =>
+      fingers.matches ? label : `${label} (${key})`;
+    this.pause.textContent = keyed('Pause', 'Esc');
+    this.mute.textContent = keyed(save.settings.muted ? 'Sound off' : 'Sound on', 'M');
     this.mute.setAttribute('aria-pressed', String(save.settings.muted));
     this.tools.hidden = !playing || paused;
 
@@ -171,10 +178,11 @@ export class Ui {
     }
 
     const ended = this.game.score.won || this.game.shotsLeft < 1;
+    const press = fingers.matches ? 'Tap' : 'Space';
     const text: Partial<Record<State, string>> = {
-      ready: 'Space to drop the counterweight',
-      swinging: 'Space to open the sling',
-      shotResult: ended ? 'Space to continue' : 'Space to load another stone',
+      ready: `${press} to drop the counterweight`,
+      swinging: `${press} to open the sling`,
+      shotResult: `${press} to ${ended ? 'continue' : 'load another stone'}`,
     };
     this.prompt.textContent = paused ? '' : (text[frame.state] ?? '');
     this.prompt.hidden = this.prompt.textContent === '';
@@ -410,7 +418,7 @@ export class Ui {
     return [
       el('h1', {}, GAME_NAME),
       svg(TITLE_ART, 'flourish'),
-      el('p', {}, 'One machine. One wall. Two presses of the spacebar.'),
+      el('p', {}, 'One machine. One wall. Two well-timed presses.'),
       this.button(
         fresh ? 'Begin the siege' : next ? 'Continue the campaign' : 'Endless Siege',
         () => (next ? this.act.open(next.id) : this.act.openEndless()),

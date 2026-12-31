@@ -40,6 +40,11 @@ body {
   height: 100%;
   overflow: hidden;
   background: #2b2118;
+  /* A finger that rests on the screen must not select text or open a menu. */
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
 }
 #stage,
 #ui {
@@ -48,7 +53,8 @@ body {
 }
 #stage canvas {
   display: block;
-  touch-action: manipulation;
+  /* Every touch here is a press, never the start of a scroll or zoom. */
+  touch-action: none;
 }
 #ui {
   pointer-events: none;
@@ -88,6 +94,7 @@ body {
 /* Buttons ----------------------------------------------------------------------------------- */
 #ui button {
   pointer-events: auto;
+  touch-action: manipulation;
   font: inherit;
   color: inherit;
   cursor: pointer;
@@ -154,7 +161,7 @@ body {
   left: 50%;
   transform: translate(-50%, -50%);
   width: min(600px, 92vw);
-  max-height: 94vh;
+  max-height: 94%;
   overflow: auto;
   padding: 30px 36px;
   text-align: center;
@@ -499,6 +506,11 @@ html:not(.calm) .portrait .brow {
 #ui .tool:hover {
   background: #fffdf6;
 }
+.tools,
+.picker {
+  /* A finger that lands between two buttons must not fire the machine. */
+  pointer-events: auto;
+}
 .picker {
   position: absolute;
   right: 20px;
@@ -606,5 +618,135 @@ html:not(.calm) .portrait .brow {
   }
   .picker {
     bottom: 72px;
+  }
+}
+
+/* Phones, held either way ------------------------------------------------------------------- */
+@media (max-width: 700px), (max-height: 480px) {
+  .panel {
+    padding: 16px 18px;
+  }
+  .panel h1 {
+    font-size: min(52px, 11.5vw);
+  }
+  .panel h2 {
+    font-size: 30px;
+  }
+  .panel p {
+    margin: 8px 0;
+    font-size: 18px;
+  }
+  .panel-levelIntro {
+    bottom: 12px;
+  }
+  .buttons {
+    margin-top: 12px;
+  }
+  .portrait {
+    width: 60px;
+    height: 60px;
+  }
+  .narration {
+    min-height: 70px;
+  }
+  .choices {
+    gap: 6px;
+    margin-top: 10px;
+  }
+  .choice b {
+    font-size: 19px;
+  }
+  .machine-art {
+    width: 100%;
+    max-width: 70px;
+    height: 44px;
+  }
+  /* The castles stand too close here for their names, and a wide button would cover its neighbor. */
+  #ui .place {
+    width: 48px;
+    margin: -18px 0 0 -24px;
+  }
+  .place b {
+    width: 36px;
+    height: 36px;
+    font-size: 19px;
+  }
+  .place span,
+  .place:disabled i {
+    display: none;
+  }
+  .status,
+  .wall {
+    left: 10px;
+    width: 220px;
+    padding: 5px 10px;
+    font-size: 14px;
+  }
+  .status {
+    top: 10px;
+  }
+  .status strong {
+    font-size: 18px;
+  }
+  .wall {
+    top: 72px;
+    padding-bottom: 10px;
+  }
+  .result {
+    top: 10px;
+    right: 10px;
+    width: min(460px, calc(100vw - 250px));
+    padding: 8px 12px;
+  }
+  .result h2 {
+    font-size: 24px;
+  }
+  .result p {
+    font-size: 16px;
+  }
+  .result dd {
+    font-size: 17px;
+  }
+  .speech {
+    bottom: 64px;
+    min-height: 0;
+  }
+  .speech p {
+    font-size: 17px;
+  }
+  .tools {
+    left: 10px;
+    bottom: 12px;
+  }
+  .picker {
+    right: 10px;
+    bottom: 64px;
+    gap: 6px;
+  }
+  #ui .picker .choice {
+    padding: 6px;
+  }
+  .prompt {
+    bottom: 12px;
+    padding: 7px 14px;
+    font-size: 17px;
+  }
+}
+
+/* Upright there is height to spare but no width, so things stack */
+@media (max-width: 700px) {
+  .choices.five {
+    grid-template-columns: repeat(3, 1fr);
+  }
+  .result {
+    top: 142px;
+    left: 10px;
+    width: auto;
+  }
+  .prompt {
+    bottom: 118px;
+  }
+  .speech {
+    bottom: 170px;
   }
 }

@@ -63,6 +63,14 @@
   joke never hides what happened.
 - **Space during a result also moves on.** It loads the next stone and cannot fire it.
 
+## Touch
+
+- **A tap on the field is a press of Space**, taken as the finger lands, by the event's time stamp.
+  In menus only the buttons answer, so a stray finger cannot start anything.
+- **Hints say Tap instead of Space where the main pointer is a finger** (`pointer: coarse`).
+- **Small screens have a compact layout**, though the brief left that out: the prompt covered the
+  Pause button and the panels covered each other.
+
 ## Art and sound
 
 - **All textures are painted in code at start-up** on 2D canvases (`src/render/paint.ts`), then drawn

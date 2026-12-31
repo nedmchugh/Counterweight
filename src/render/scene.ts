@@ -444,7 +444,8 @@ export class Scene {
     const s = Math.min((width - pad * 2) / (x1 - x0), (height - pad * 2 - 12) / (high - low));
     const X = (x: number): number => width / 2 + (x - (x0 + x1) / 2) * s;
     const Y = (y: number): number => height - pad - 10 - (y - low) * s;
-    this.inset.position.set(w - width - 20, 18);
+    // On a narrow screen there is no room beside the panels at the top left, so it goes below them.
+    this.inset.position.set(w - width - 20, w < 560 ? 150 : 18);
 
     const key = [game.level.id, game.results.length, game.attempts, frame.machine.id, width].join(
       '/',
