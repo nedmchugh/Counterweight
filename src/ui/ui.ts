@@ -561,7 +561,7 @@ export class Ui {
       el(
         'p',
         {},
-        'Set in Almendra by Ana Sanfelippo and Alegreya by Juan Pablo del Peral, under the SIL Open Font License. Drawn with PixiJS (MIT). Rubble by Rapier (Apache 2.0).',
+        'Created by Ned McHugh with Claude Code. Set in Almendra by Ana Sanfelippo and Alegreya by Juan Pablo del Peral, under the SIL Open Font License. Drawn with PixiJS (MIT). Rubble by Rapier (Apache 2.0).',
       ),
       this.button('Back', () => void this.back(), true),
     ];
