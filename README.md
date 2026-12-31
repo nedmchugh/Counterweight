@@ -38,6 +38,42 @@ npm run dev                        # http://localhost:5173
 npm run dev -- --host 0.0.0.0      # also reachable from other machines
 ```
 
+## Docker
+
+`./build-and-run` builds a Docker image from the working folder, serves the game from it with nginx
+in the background, and replaces the container from the last run. It needs Docker, but not Node.
+
+```sh
+./build-and-run                                     # http://localhost:8080, this machine only
+./build-and-run --network                           # also reachable from other machines
+./build-and-run --https                             # https://localhost:8443, self-signed
+./build-and-run --cert fullchain.pem --key key.pem  # HTTPS with your own certificate
+```
+
+| Option                | Does                                                                   |
+| --------------------- | ---------------------------------------------------------------------- |
+| `--local`             | Accept connections from this machine only (default)                    |
+| `--network [ADDRESS]` | Serve on this machine's network address, detected unless given         |
+| `--port PORT`         | Publish another port than 8080, or 8443 with HTTPS                     |
+| `--https`             | Serve HTTPS, with a self-signed certificate unless `--cert` is given   |
+| `--cert`, `--key`     | Serve HTTPS with this certificate and private key (PEM, no passphrase) |
+| `--help`              | Show the options                                                       |
+
+`--network` takes one of the machine's own addresses, such as `192.168.1.20`, not a subnet. With it,
+the game answers on that address and not on `localhost`.
+
+HTTPS also needs `openssl`, and a normal user who may use Docker and read the key, not root. Browsers
+warn about the self-signed certificate. It is kept in `.certs/` and made again when it is about to
+expire or does not cover the address. The script does not request or renew real certificates: after
+renewing one, run it again with the same options.
+
+```sh
+docker logs -f counterweight  # follow the log
+docker rm -f counterweight    # stop the game
+```
+
+The container does not start again by itself after a reboot.
+
 ## Commands
 
 | Command                   | Does                                                           |
@@ -68,6 +104,7 @@ The screenshot baselines belong to the Docker image. After an intended change to
 | `src/audio`    | Synthesized sound                                                          |
 | `src/ui`       | Menus and in-game panels in plain HTML                                     |
 | `tools`        | The level solver's command line                                            |
+| `docker`       | nginx configuration for the Docker image                                   |
 
 A shot is decided by time stamps, not frames. The trigger computes the whole swing ahead. The release
 uses the key event's own time stamp to look up the exact launch. See `DECISIONS.md` for the reasons

@@ -11,6 +11,8 @@ Browser trebuchet game. TypeScript, Vite, PixiJS, Rapier (deterministic build). 
 - `npm run solve`: checks every level (about 30 s). Run it after touching `src/sim` or `src/levels`
 - `npm run test:e2e:docker`: browser tests, for machines without browser libraries
 - `npm run check`: everything CI runs
+- `./build-and-run`: builds the Docker image and serves the game on port 8080 (`--help` for network
+  and HTTPS). It replaces the running `counterweight` container
 
 ## Architecture rules
 

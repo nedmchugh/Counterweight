@@ -72,6 +72,21 @@
 - **Fonts:** Almendra for display, Alegreya for reading, both under the SIL Open Font License.
 - **Browser tests draw only some of the frames they step through**, since they run without a GPU.
 
+## Hosting with Docker
+
+- **nginx serves the game, not Vite.** The build is plain static files, so the final image needs
+  neither Node nor Vite, and `vite preview` is not meant for production.
+- **Both stages use Ubuntu 24.04**, whose own Node is too old for this project. The build stage takes
+  a pinned official release and verifies its checksum. An upgrade changes the version and both
+  checksums in the `Dockerfile`.
+- **Only this machine can connect by default.** `--network` opens the game to others on purpose. It
+  takes an address, as Docker publishes a port on an address and cannot limit it to a subnet.
+- **HTTP is the default and HTTPS is optional**, as certificates are a chore on a home network.
+- **The container has few rights:** no root, no capabilities, and a read-only file system apart from
+  `/tmp`. For HTTPS it runs as the caller, so that the private key can stay readable by them alone.
+- **`index.html` is checked on every visit, and `assets/` is cached for a year.** Vite puts a hash in
+  the asset names, so a new build is still picked up at once.
+
 ## Constants to adjust after playing
 
 | What                               | Where                                                       | Now           |
