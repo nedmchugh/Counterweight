@@ -557,11 +557,12 @@ export class Ui {
   private credits(): (Node | string)[] {
     return [
       el('h2', {}, 'Credits'),
+      el('p', {}, 'Created by Ned McHugh with Claude Code.'),
       el('p', {}, 'Physics, drawings, sounds and jokes all made in code for this game.'),
       el(
         'p',
         {},
-        'Created by Ned McHugh with Claude Code. Set in Almendra by Ana Sanfelippo and Alegreya by Juan Pablo del Peral, under the SIL Open Font License. Drawn with PixiJS (MIT). Rubble by Rapier (Apache 2.0).',
+        'Set in Almendra by Ana Sanfelippo and Alegreya by Juan Pablo del Peral, under the SIL Open Font License. Drawn with PixiJS (MIT). Rubble by Rapier (Apache 2.0).',
       ),
       this.button('Back', () => void this.back(), true),
     ];
